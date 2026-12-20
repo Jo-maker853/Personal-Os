@@ -20,6 +20,7 @@
 
 # scratch and untracked workspaces
 scratch/
+.trash/
 
 # editor and IDE configurations
 .vscode/
@@ -31,3 +32,15 @@ scratch/
 *.key
 *.cert
 *.pfx
+
+# live browser-agent automation profile (ephemeral Chromium state)
+data/browser-agent-profile/
+
+# local tooling, diagnostics, and temporary captures
+.zcodeignore
+.cloudflared.pid
+work-rea-*.json
+work-rea-*.err
+gui-test-screenshots/
+shots/
+*.bak

@@ -11,3 +11,4 @@ export * from "./knowledge-os";
 export * from "./watchdog-supervisor";
 export * from "./research-engine";
 export * from "./collaboration-modes";
+export * from "./status";

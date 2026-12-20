@@ -1,4 +1,8 @@
 "use client";
+import { MissionMonitor } from "@/components/mission-monitor";
+import { DeepWorkAccess } from "@/components/deep-work-access";
+import { controlFetch } from "@/lib/control-fetch";
+import { FullAccessButton, useControlSession } from "@/components/control-session";
 
 import React, { useState, useEffect, useRef } from "react";
 import {
@@ -218,6 +222,7 @@ export function ComputerUseAgent({
     masterVolume: null,
   });
   const [inputMode, setInputMode] = useState<"agent_owned" | "auto_idle" | "takeover">("agent_owned");
+  const deviceSession = useControlSession();
   const [commandInput, setCommandInput] = useState("");
   const [isExecuting, setIsExecuting] = useState(false);
   const [actionLogs, setActionLogs] = useState<ActionLogItem[]>([]);
@@ -226,6 +231,40 @@ export function ComputerUseAgent({
   const [activeCategory, setActiveCategory] = useState<string>(PROMPT_CATEGORIES[0].category);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+
+  // Python Automation Console — real local execution via the computer-use sandbox.
+  const [pyCode, setPyCode] = useState(
+    `import platform, datetime\nprint("J.A.R.V.I.S. Python bridge online")\nprint("Host:", platform.node(), "|", platform.system(), platform.release())\nprint("Python:", platform.python_version())\nprint("Time:", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))`
+  );
+  const [pyLanguage, setPyLanguage] = useState<"python" | "powershell">("python");
+  const [pyBusy, setPyBusy] = useState(false);
+  const [pyResult, setPyResult] = useState<{ ok: boolean; output: string; error: string; durationMs?: number } | null>(null);
+
+  async function runPythonConsole() {
+    const code = pyCode.trim();
+    if (!code || pyBusy) return;
+    setPyBusy(true);
+    setPyResult(null);
+    try {
+      const res = await controlFetch("/api/computer-use", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "exec_py", code, language: pyLanguage }),
+      });
+      const data = await res.json().catch(() => null);
+      const result = (data?.result ?? {}) as { stdout?: string; stderr?: string; error?: string; durationMs?: number };
+      setPyResult({
+        ok: Boolean(data?.ok),
+        output: String(result.stdout ?? ""),
+        error: String(result.stderr || result.error || data?.error || ""),
+        durationMs: result.durationMs,
+      });
+    } catch (err) {
+      setPyResult({ ok: false, output: "", error: err instanceof Error ? err.message : "Script execution failed." });
+    } finally {
+      setPyBusy(false);
+    }
+  }
 
   // Interactive Desktop KVM & Viewport State
   const [autoRefreshInterval, setAutoRefreshInterval] = useState<"off" | "1s" | "3s" | "5s">("off");
@@ -244,11 +283,11 @@ export function ComputerUseAgent({
         if (res.ok && mounted) {
           const data = await res.json();
           setTelemetry({
-            cpuLoad: data.cpuLoad ?? null,
-            memoryFreeGb: data.memoryFreeGb ?? null,
-            foregroundTitle: data.foregroundTitle ?? "",
-            masterVolume: data.masterVolume ?? null,
-            isMuted: data.isMuted ?? false,
+            cpuLoad: data.snapshot?.cpuLoad ?? null,
+            memoryFreeGb: data.snapshot?.memoryFreeGb ?? null,
+            foregroundTitle: data.snapshot?.foregroundTitle ?? "",
+            masterVolume: data.snapshot?.volume ?? null,
+            isMuted: data.snapshot?.muted ?? false,
           });
         }
       } catch {}
@@ -320,7 +359,7 @@ export function ComputerUseAgent({
     setActionLogs((prev) => [newLog, ...prev.slice(0, 19)]);
 
     try {
-      const res = await fetch("/api/computer-use", {
+      const res = await controlFetch("/api/computer-use", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -387,7 +426,7 @@ export function ComputerUseAgent({
   const handleSnapScreen = async (showLoading = true) => {
     if (showLoading) setIsExecuting(true);
     try {
-      const res = await fetch("/api/system", {
+      const res = await controlFetch("/api/system", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "screenshot" }),
@@ -441,7 +480,7 @@ export function ComputerUseAgent({
     setIsSendingKeyAction(true);
     setStatusMessage(`Sending ${button} click at (${targetCoords.x}, ${targetCoords.y})...`);
     try {
-      await fetch("/api/system", {
+      await controlFetch("/api/system", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -454,7 +493,7 @@ export function ComputerUseAgent({
       });
       if (button === "double") {
         await new Promise((r) => setTimeout(r, 90));
-        await fetch("/api/system", {
+        await controlFetch("/api/system", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -480,7 +519,7 @@ export function ComputerUseAgent({
     if (!keystrokeInput.trim()) return;
     setIsSendingKeyAction(true);
     try {
-      await fetch("/api/system", {
+      await controlFetch("/api/system", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -503,7 +542,7 @@ export function ComputerUseAgent({
   const handleHotkey = async (combo: string) => {
     setIsSendingKeyAction(true);
     try {
-      await fetch("/api/system", {
+      await controlFetch("/api/system", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -521,11 +560,28 @@ export function ComputerUseAgent({
     }
   };
 
+  // Media & volume actuation (system media channel + audio endpoint)
+  const handleSystemAction = async (payload: Record<string, unknown>, label: string) => {
+    setIsSendingKeyAction(true);
+    try {
+      await controlFetch("/api/system", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inputMode: "takeover", ...payload }),
+      });
+      setStatusMessage(label);
+    } catch {
+      setStatusMessage(`Failed: ${label}`);
+    } finally {
+      setIsSendingKeyAction(false);
+    }
+  };
+
   // Launch common Windows applications
   const handleQuickLaunch = async (app: string) => {
     setIsSendingKeyAction(true);
     try {
-      await fetch("/api/system", {
+      await controlFetch("/api/system", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -551,6 +607,8 @@ export function ComputerUseAgent({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "20px", padding: "8px 0" }}>
+      <MissionMonitor />
+      <div><DeepWorkAccess source="work" /></div>
       {/* 1. AGENTIC HUD & LIVE TELEMETRY BAR */}
       <header
         style={{
@@ -594,18 +652,25 @@ export function ComputerUseAgent({
                     letterSpacing: "0.06em",
                     padding: "3px 8px",
                     borderRadius: "20px",
-                    background: isExecuting ? "rgba(245,158,11,0.2)" : "rgba(16,185,129,0.2)",
-                    border: `1px solid ${isExecuting ? "#f59e0b" : "#10b981"}`,
-                    color: isExecuting ? "#f59e0b" : "#10b981",
+                    background: isExecuting ? "rgba(245,158,11,0.2)" : deviceSession.session?.scope === "control" ? "rgba(16,185,129,0.2)" : "rgba(148,163,184,0.15)",
+                    border: `1px solid ${isExecuting ? "#f59e0b" : deviceSession.session?.scope === "control" ? "#10b981" : "rgba(148,163,184,0.4)"}`,
+                    color: isExecuting ? "#f59e0b" : deviceSession.session?.scope === "control" ? "#10b981" : "rgba(226,232,240,0.8)",
                   }}
                 >
-                  {isExecuting ? "Executing" : "Online · Grounded"}
+                  {isExecuting
+                    ? "Executing"
+                    : deviceSession.session?.scope === "control"
+                      ? "Ready · Device session"
+                      : deviceSession.session?.scope === "observe"
+                        ? "Observe only · Start a control session for input"
+                        : "Research only · No device session"}
                 </span>
               </div>
               <p style={{ fontSize: "12px", color: "rgba(255,255,255,0.5)", margin: "4px 0 0" }}>
-                Isolated CDP Browser Runner · Background Win32 Automation · Deep Desktop Control
+                Research: public-page fetch &amp; text verification · Windows agent: full local control from chat &amp; voice · Browser agent: isolated runner planned
               </p>
             </div>
+            <FullAccessButton />
           </div>
 
           {/* Motor Arbitration Mode Selector */}
@@ -695,6 +760,124 @@ export function ComputerUseAgent({
           </div>
         </div>
       </header>
+
+      {/* 1.5 PYTHON AUTOMATION CONSOLE */}
+      <section
+        style={{
+          background: "#121524",
+          borderRadius: "16px",
+          border: "1px solid rgba(255,255,255,0.08)",
+          padding: "20px",
+          boxShadow: "0 8px 30px rgba(0,0,0,0.4)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "12px",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <TerminalSquare size={16} color="#34d399" />
+            <span style={{ fontSize: "13px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.06em", color: "#34d399" }}>
+              Python Automation Console
+            </span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px", background: "rgba(0,0,0,0.3)", padding: "4px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.06)" }}>
+            {(["python", "powershell"] as const).map((lang) => (
+              <button
+                key={lang}
+                type="button"
+                onClick={() => setPyLanguage(lang)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "8px",
+                  background: pyLanguage === lang ? "rgba(52,211,153,0.2)" : "transparent",
+                  border: pyLanguage === lang ? "1px solid #34d399" : "1px solid transparent",
+                  color: pyLanguage === lang ? "#34d399" : "rgba(255,255,255,0.6)",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                {lang === "python" ? "Python" : "PowerShell"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <textarea
+          value={pyCode}
+          onChange={(e) => setPyCode(e.target.value)}
+          spellCheck={false}
+          rows={7}
+          aria-label="Automation script"
+          style={{
+            background: "#0a0d1a",
+            border: "1px solid rgba(255,255,255,0.1)",
+            borderRadius: "10px",
+            padding: "14px",
+            color: "#d1fae5",
+            fontFamily: "var(--mono, monospace)",
+            fontSize: "12.5px",
+            lineHeight: 1.6,
+            resize: "vertical",
+            outline: "none",
+            whiteSpace: "pre",
+          }}
+        />
+
+        <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={() => void runPythonConsole()}
+            disabled={pyBusy || !pyCode.trim()}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "10px 18px",
+              borderRadius: "10px",
+              border: "1px solid rgba(52,211,153,0.55)",
+              background: "linear-gradient(135deg, #059669 0%, #10b981 100%)",
+              color: "#ffffff",
+              fontSize: "13px",
+              fontWeight: 700,
+              cursor: pyBusy || !pyCode.trim() ? "wait" : "pointer",
+              boxShadow: "0 4px 16px rgba(16,185,129,0.35)",
+            }}
+          >
+            {pyBusy ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
+            {pyBusy ? "Executing…" : "Run on this PC"}
+          </button>
+          <span style={{ fontSize: "11px", color: "rgba(255,255,255,0.4)" }}>
+            Executes locally with security guardrails · stdout/stderr return to this console
+          </span>
+        </div>
+
+        {pyResult && (
+          <pre
+            role="status"
+            style={{
+              margin: 0,
+              background: "#070a14",
+              border: `1px solid ${pyResult.ok ? "rgba(52,211,153,0.35)" : "rgba(244,63,94,0.45)"}`,
+              borderRadius: "10px",
+              padding: "14px",
+              color: pyResult.ok ? "#a7f3d0" : "#fecdd3",
+              fontFamily: "var(--mono, monospace)",
+              fontSize: "12px",
+              lineHeight: 1.6,
+              whiteSpace: "pre-wrap",
+              maxHeight: "260px",
+              overflow: "auto",
+            }}
+          >
+            {pyResult.output}
+            {pyResult.error ? `${pyResult.output ? "\n" : ""}[stderr]\n${pyResult.error}` : ""}
+            {pyResult.durationMs ? `\n— completed in ${pyResult.durationMs} ms` : ""}
+          </pre>
+        )}
+      </section>
 
       {/* 2. COMMAND INPUT COCKPIT */}
       <section
@@ -1320,6 +1503,46 @@ export function ComputerUseAgent({
                       type="button"
                       disabled={isSendingKeyAction}
                       onClick={() => handleHotkey(m.combo)}
+                      style={{
+                        background: "rgba(255,255,255,0.06)",
+                        border: "1px solid rgba(255,255,255,0.1)",
+                        borderRadius: "5px",
+                        padding: "4px 8px",
+                        color: "#ffffff",
+                        fontSize: "10.5px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Media & Volume Control Deck */}
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px" }}>
+                <div style={{ fontSize: "10px", fontWeight: 700, color: "rgba(255,255,255,0.45)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                  Media & Volume Control
+                </div>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  {[
+                    { label: "− Vol", payload: { action: "volume_step", delta: -10 }, note: "Volume −10" },
+                    { label: "+ Vol", payload: { action: "volume_step", delta: 10 }, note: "Volume +10" },
+                    { label: "🔇 Mute", payload: { action: "set_mute", muted: true }, note: "Muted" },
+                    { label: "🔊 Unmute", payload: { action: "set_mute", muted: false }, note: "Unmuted" },
+                    { label: "▶ / ⏸", payload: { action: "media_key", media: "toggle" }, note: "Play/pause sent" },
+                    { label: "⏭ Next", payload: { action: "media_key", media: "next" }, note: "Next track" },
+                    { label: "⏮ Prev", payload: { action: "media_key", media: "previous" }, note: "Previous track" },
+                    { label: "⏹ Stop", payload: { action: "media_key", media: "stop" }, note: "Stopped" },
+                    { label: "Zoom +", payload: { action: "press_hotkey", combo: "ctrl+plus", inputMode: "takeover" }, note: "Zoomed in" },
+                    { label: "Zoom −", payload: { action: "press_hotkey", combo: "ctrl+minus", inputMode: "takeover" }, note: "Zoomed out" },
+                  ].map((m) => (
+                    <button
+                      key={m.label}
+                      type="button"
+                      disabled={isSendingKeyAction}
+                      onClick={() => handleSystemAction(m.payload, m.note)}
                       style={{
                         background: "rgba(255,255,255,0.06)",
                         border: "1px solid rgba(255,255,255,0.1)",

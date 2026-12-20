@@ -1,4 +1,5 @@
 "use client";
+import { controlFetch } from "@/lib/control-fetch";
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import type { DeviceSnapshot, DesktopWindow } from "@/lib/computer-use-types";
 import { AgentArtifacts } from "@/components/agent-artifacts";
+import { MotorPreferencesDeck } from "@/components/motor-preferences-deck";
 import styles from "./system-console.module.css";
 
 const QUICK_APPS = [
@@ -94,7 +96,7 @@ export function SystemConsole() {
   const act = async (actionLabel: string, payload: Record<string, unknown>) => {
     setBusyAction(actionLabel);
     try {
-      const res = await fetch("/api/system", {
+      const res = await controlFetch("/api/system", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ inputMode: "agent_owned", ...payload }),
@@ -250,6 +252,8 @@ export function SystemConsole() {
           <AgentArtifacts />
         </section>
       </div>
+
+      <MotorPreferencesDeck />
     </div>
   );
 }

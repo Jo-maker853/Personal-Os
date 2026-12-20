@@ -662,3 +662,134 @@ test("11. Interactive Control Plane: APPROVE unblocks approval gates; PAUSE and 
   assert.equal(secondRun.state, "COMPLETED");
   assert.equal(adapter.clicksRecorded.length, 1);
 });
+
+test("12. Multimodal Action Synthesis: Captures drag-and-drop, file drops, scrolls, and hesitation intervals", () => {
+  const recorder = new DemonstrationRecorder("Rich Multimodal Session");
+  recorder.start();
+
+  // 1. Record scroll
+  recorder.recordScroll({ deltaX: 0, deltaY: 350 });
+
+  // 2. Record drag-and-drop
+  recorder.recordDragDrop({
+    startX: 120,
+    startY: 200,
+    endX: 450,
+    endY: 500,
+    domTarget: {
+      tagName: "div",
+      cssSelector: "div.draggable-item",
+      xpath: "//div[@class='draggable-item']",
+      ariaRole: "listitem",
+      ariaName: "Item Card",
+      boundingBox: { x: 120, y: 200, width: 80, height: 80 },
+    },
+  });
+
+  // 3. Record file upload
+  recorder.recordFileDrop({
+    filePaths: ["C:/data/quarterly-report.csv"],
+    domTarget: {
+      tagName: "div",
+      cssSelector: "div.drop-zone",
+      xpath: "//div[@class='drop-zone']",
+      ariaRole: "button",
+      ariaName: "Upload Zone",
+      boundingBox: { x: 200, y: 300, width: 300, height: 150 },
+    },
+  });
+
+  const session = recorder.stop();
+  assert.equal(session.events.length, 3);
+  assert.ok(session.events[0].scroll);
+  assert.ok(session.events[1].dragDrop);
+  assert.ok(session.events[2].fileDrop);
+
+  // Compile to draft
+  const draft = HitlCompiler.compileDemonstrationToDraft(session, {
+    skillName: "Upload and Sort Workflow",
+  });
+
+  // Assert compiled AST contains DRAG_DROP and FILE_UPLOAD nodes
+  const dragNode = draft.nodes.find((n) => n.actionType === "DRAG_DROP");
+  const fileNode = draft.nodes.find((n) => n.actionType === "FILE_UPLOAD");
+  assert.ok(dragNode, "AST must contain DRAG_DROP ActionNode");
+  assert.ok(fileNode, "AST must contain FILE_UPLOAD ActionNode");
+  assert.equal(dragNode.payload?.literalValue, "120,200->450,500");
+
+  // Assert file parameter extraction
+  const fileParamKey = fileNode.payload?.parameterKey;
+  assert.ok(fileParamKey, "FILE_UPLOAD should generate a parameter key");
+  assert.equal(draft.parameters.properties[fileParamKey].defaultValue, "C:/data/quarterly-report.csv");
+});
+
+test("13. Revocation Execution Token Invalidation: Revoking a skill immediately invalidates its executable token", async () => {
+  const auditLogger = new AuditLogger();
+  const adapter = new MockUiAdapter();
+  const skill = createTestSkill();
+
+  const executor = new SkillExecutor({ skill, adapter, auditLogger });
+  const activeToken = executor.getExecutionToken();
+  assert.ok(activeToken, "Fresh executor should have an active token");
+  assert.ok(activeToken.startsWith("tok_"));
+
+  // Revoke the skill
+  executor.revoke("security_admin");
+
+  // Token is immediately nullified
+  assert.equal(executor.getExecutionToken(), null);
+  assert.equal(executor.getState(), "REVOKED");
+
+  // Attempting to execute throws immediately with SKILL_REVOKED
+  await assert.rejects(async () => {
+    await executor.executeLive();
+  }, /is TOMBSTONED and cannot be executed/);
+});
+
+test("14. Proposal-Only Self-Improvement: Degraded telemetry yields unmerged staged proposals without mutating active skill", () => {
+  const auditLogger = new AuditLogger();
+  const optimizer = new SkillOptimizer(auditLogger);
+  const skill = createTestSkill();
+
+  const clickNode = skill.ast.find((n) => n.actionType === "CLICK")!;
+
+  // Record telemetry traces simulating degraded selector matches and a timeout
+  optimizer.recordTelemetry({
+    skillId: skill.skillId,
+    stepId: clickNode.stepId,
+    selectorScore: 0.72, // degraded
+    durationMs: 4500,
+    timedOut: false,
+    failed: false,
+    alternativeCandidateSelector: "button.submit-v2-primary",
+  });
+  optimizer.recordTelemetry({
+    skillId: skill.skillId,
+    stepId: clickNode.stepId,
+    selectorScore: 0.70, // degraded
+    durationMs: 12500,
+    timedOut: true,
+    failed: true,
+  });
+
+  // Synthesize proposal
+  const proposal = optimizer.synthesizeProposal(skill, clickNode.stepId);
+  assert.ok(proposal, "Optimizer should synthesize a proposal for degraded step");
+
+  // STRICT INVARIANTS:
+  // 1. Proposal is NOT merged
+  assert.equal(proposal.isMerged, false);
+  // 2. Proposal is staged in proposal registry
+  assert.equal(optimizer.listStagedProposals().length, 1);
+  // 3. The original skill definition in memory remains UNCHANGED
+  assert.equal(clickNode.targets.cssSelector, "button#submitForm");
+  assert.notEqual(clickNode.targets.cssSelector, "button.submit-v2-primary");
+
+  // 4. Proposed patch contains the updated alternative selector
+  assert.equal(proposal.proposedPatch.targets?.cssSelector, "button.submit-v2-primary");
+
+  // 5. Audit trail records PATCH_PROPOSED event
+  const patchAudit = auditLogger.getEntries().find((e) => e.eventType === "PATCH_PROPOSED");
+  assert.ok(patchAudit, "Audit trail must record PATCH_PROPOSED");
+  assert.equal(patchAudit.actor, "system:optimizer-proposer");
+});

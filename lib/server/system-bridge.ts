@@ -1,3 +1,5 @@
+import { assertControlAccess, currentControlIsMutating } from "@/lib/security/control-session";
+import { trackDesktopOperation } from "@/lib/security/desktop-lease";
 import "server-only";
 
 import { exec } from "node:child_process";
@@ -13,6 +15,9 @@ import type {
   DesktopWindow,
 } from "@/lib/computer-use-types";
 import type { MediaAction } from "@/lib/device-intents";
+import type { MotorMotionProfile } from "@/lib/motor-preferences";
+import { planCursorPath, planScrollNotches, planTypingChunks, totalDelayMs } from "@/lib/motor-math";
+import { getMotorPreferences } from "@/lib/server/motor-preferences";
 
 const execAsync = promisify(exec);
 
@@ -64,6 +69,9 @@ export function buildPowerShellCommand(script: string): string {
 }
 
 async function runPowerShell(script: string, timeoutMs = 12_000): Promise<string> {
+  return trackDesktopOperation(() => runPowerShellOwned(script, timeoutMs), currentControlIsMutating());
+}
+async function runPowerShellOwned(script: string, timeoutMs: number): Promise<string> {
   assertWindows("PowerShell actuation");
   const dir = mkdtempSync(path.join(tmpdir(), "cc-ps1-"));
   const file = path.join(dir, "bridge.ps1");
@@ -189,6 +197,8 @@ export function readArtifact(kind: ArtifactKind, name: string): Buffer {
 }
 
 export function deleteArtifact(kind: ArtifactKind, name: string): boolean {
+  assertControlAccess("control", true);
+
   const filePath = resolveArtifactPath(kind, name);
   if (!existsSync(filePath)) return false;
   rmSync(filePath);
@@ -397,6 +407,13 @@ public static class Sys {
     [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr h, StringBuilder t, int c);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public const int SW_MINIMIZE = 6;
+    public const int SW_MAXIMIZE = 3;
+    public const int SW_RESTORE = 9;
+    public const uint WM_CLOSE = 0x0010;
     public static double IdleSeconds() {
         LASTINPUTINFO info = new LASTINPUTINFO();
         info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
@@ -434,7 +451,32 @@ public static class UserInput {
         System.Threading.Thread.Sleep(30 + (int)(new Random().NextDouble() * 50));
         mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
     }
-    public static void Wheel(int notches) {
+    public static void MouseDown(uint flag) {
+        mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void MouseUp(uint flag) {
+        mouse_event(flag, 0, 0, 0, UIntPtr.Zero);
+    }
+    public static void Drag(int startX, int startY, int endX, int endY, int steps) {
+        SetCursorPos(startX, startY);
+        System.Threading.Thread.Sleep(50);
+        mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(50);
+        if (steps < 5) steps = 10;
+        for (int i = 1; i <= steps; i++) {
+            int cx = startX + (int)((endX - startX) * ((double)i / steps));
+            int cy = startY + (int)((endY - startY) * ((double)i / steps));
+            SetCursorPos(cx, cy);
+            System.Threading.Thread.Sleep(15);
+        }
+        SetCursorPos(endX, endY);
+        System.Threading.Thread.Sleep(50);
+        mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
+    }
+    // Named ScrollWheel, not Wheel: the const uint WHEEL flag above shadows a
+    // method called Wheel in PowerShell's case-insensitive member resolution,
+    // making [UserInput]::Wheel(x) uncallable.
+    public static void ScrollWheel(int notches) {
         mouse_event(WHEEL, 0, 0, (uint)(notches * -120), UIntPtr.Zero);
     }
     public static void MediaKey(byte vk) {
@@ -493,6 +535,8 @@ export async function getVolumeStatus(): Promise<VolumeStatus> {
 }
 
 export async function setVolumeLevel(level: number): Promise<VolumeStatus> {
+  assertControlAccess("control");
+
   assertWindows("Volume control");
   const target = clampVolume(level);
   const out = await runPowerShell(`${bootstrap()}\n[Vol]::SetVolume(${target}) | Out-Null; [PSCustomObject]@{ volume = [Vol]::GetVolume(); muted = [Vol]::GetMute() } | ConvertTo-Json -Compress`, 10_000);
@@ -501,11 +545,15 @@ export async function setVolumeLevel(level: number): Promise<VolumeStatus> {
 }
 
 export async function stepVolume(delta: number): Promise<VolumeStatus> {
+  assertControlAccess("control");
+
   const current = await getVolumeStatus();
   return setVolumeLevel(current.volume + delta);
 }
 
 export async function setMuted(muted: boolean): Promise<VolumeStatus> {
+  assertControlAccess("control");
+
   assertWindows("Mute control");
   const flag = muted ? "$true" : "$false";
   const out = await runPowerShell(`${bootstrap()}\n[Vol]::SetMute(${flag}); [PSCustomObject]@{ volume = [Vol]::GetVolume(); muted = [Vol]::GetMute() } | ConvertTo-Json -Compress`, 10_000);
@@ -527,6 +575,8 @@ const MEDIA_VK: Record<MediaAction, number> = {
 };
 
 export async function sendMediaKey(action: MediaAction): Promise<{ sent: MediaAction }> {
+  assertControlAccess("control");
+
   assertWindows("Media key control");
   const vk = MEDIA_VK[action];
   await runPowerShell(`${bootstrap()}\n[UserInput]::MediaKey(${vk}) | Out-Null; Write-Output 'ok'`, 8_000);
@@ -538,6 +588,8 @@ export async function sendMediaKey(action: MediaAction): Promise<{ sent: MediaAc
 // ---------------------------------------------------------------------------
 
 export async function openUrlInDefaultBrowser(rawUrl: string): Promise<{ url: string; opened: true }> {
+  assertControlAccess("control");
+
   assertWindows("Open in browser");
   let url = (rawUrl || "").trim();
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
@@ -554,6 +606,8 @@ export async function openUrlInDefaultBrowser(rawUrl: string): Promise<{ url: st
 }
 
 export async function openNewBrowserTab(targetUrl?: string): Promise<{ url: string; opened: true }> {
+  assertControlAccess("control");
+
   assertWindows("Open new browser tab");
   const trimmed = (targetUrl || "").trim();
   if (!trimmed || trimmed === "about:blank" || trimmed.toLowerCase() === "new tab") {
@@ -580,6 +634,8 @@ export async function executeShellCommand(
   cwd?: string,
   timeoutMs = 30_000,
 ): Promise<ShellCommandResult> {
+  assertControlAccess("control", true);
+
   assertWindows("Shell command execution");
   const cmd = (command || "").trim();
   if (!cmd) throw new SystemBridgeError("MISSING_COMMAND", "Specify a command to execute.");
@@ -593,13 +649,13 @@ export async function executeShellCommand(
   const workDir = cwd && existsSync(cwd) ? cwd : process.cwd();
 
   try {
-    const { stdout, stderr } = await execAsync(cmd, {
+    const { stdout, stderr } = await trackDesktopOperation(() => execAsync(cmd, {
       cwd: workDir,
       timeout: timeoutMs,
       windowsHide: true,
       maxBuffer: 10 * 1024 * 1024,
       shell: "powershell.exe",
-    });
+    }));
     return {
       command: cmd,
       stdout: stdout.trim(),
@@ -608,7 +664,8 @@ export async function executeShellCommand(
       durationMs: Date.now() - start,
       ok: true,
     };
-  } catch (err: any) {
+  } catch (cause: unknown) {
+    const err = cause as { stdout?: string; stderr?: string; message?: string; code?: string | number };
     return {
       command: cmd,
       stdout: (err.stdout || "").trim(),
@@ -654,41 +711,279 @@ const APP_ALIASES: Record<string, string> = {
   outlook: "outlook.exe",
 };
 
-export async function launchApplication(target: string): Promise<{ app: string }> {
-  assertWindows("App launch");
-  const key = (target || "").trim().toLowerCase();
-  if (!key) throw new SystemBridgeError("MISSING_APP", "Specify an application to launch.");
-  if (/[;&|`$]/.test(key)) {
+// Names the user may speak for an app, resolved in this order: exact alias,
+// registered URI scheme, registry "App Paths", PATH lookup (where.exe), and
+// finally a fuzzy Start-Menu shortcut search — which is how real users name
+// programs ("open spotify", "launch epic games", "open whatsapp").
+const CRITICAL_PROCESS_NAMES = new Set([
+  "system", "idle", "csrss", "wininit", "winlogon", "smss", "services", "lsass", "memcompression",
+]);
+
+function safeAppName(raw: string): string {
+  const name = (raw || "").trim().replace(/\.(exe|lnk|app)$/i, "").trim();
+  if (!name) throw new SystemBridgeError("MISSING_APP", "Specify an application to launch.");
+  // Strip path traversal and shell metacharacters; keep the characters real
+  // program names use (letters, digits, spaces, dots, dashes, underscores).
+  const cleaned = name.replace(/[^\p{L}\p{N} .\-_'&+]/gu, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || /[;&|`$]/.test(name)) {
     throw new SystemBridgeError("BLOCKED", "Application targets must be plain names or .exe paths.");
   }
-  const alias = APP_ALIASES[key];
+  return cleaned;
+}
+
+export type AppLaunchResult = { app: string; resolved: string; method: string };
+
+export async function launchApplication(target: string): Promise<AppLaunchResult> {
+  assertControlAccess("control");
+
+  assertWindows("App launch");
+  const key = (target || "").trim().toLowerCase();
+  const name = safeAppName(key);
+
+  const alias = APP_ALIASES[key] || APP_ALIASES[name.toLowerCase()];
   if (alias) {
     await runPowerShell(`Start-Process -FilePath '${alias.replace(/'/g, "''")}'`, 10_000);
-    return { app: key };
-  }
-  if (key.startsWith("steam:") || key.startsWith("spotify:") || key.startsWith("ms-") || key.startsWith("xbox:")) {
-    await runPowerShell(`Start-Process -FilePath '${key.replace(/'/g, "''")}'`, 10_000);
-    return { app: key };
-  }
-  if (path.isAbsolute(key) && /\.(exe|lnk|bat|cmd)$/i.test(key) && existsSync(key)) {
-    await runPowerShell(`Start-Process -FilePath '${key.replace(/'/g, "''")}'`, 10_000);
-    return { app: path.basename(key) };
+    return { app: name.toLowerCase(), resolved: alias, method: "catalog" };
   }
 
-  // Dynamic launch attempt for any registered Windows executable or Start Menu app
-  try {
-    const cleanKey = key.replace(/'/g, "''");
-    await runPowerShell(
-      `try { Start-Process -FilePath '${cleanKey}' -ErrorAction Stop } catch { Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'start', '""', '${cleanKey}' -WindowStyle Hidden }`,
-      10_000,
-    );
-    return { app: key };
-  } catch {
-    throw new SystemBridgeError("UNKNOWN_APP", `Could not launch "${target}". Verify the application or game is installed.`);
+  // URI targets (ms-settings:, steam://, ms-store:) pass straight through.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(name)) {
+    await runPowerShell(`Start-Process -FilePath '${name.replace(/'/g, "''")}'`, 10_000);
+    return { app: name, resolved: name, method: "uri" };
   }
+
+  const q = name.replace(/'/g, "''");
+  const script = `$ErrorActionPreference = 'SilentlyContinue'
+$name = '${q}'
+$exe = "$name.exe"
+
+# 1. Registry App Paths — where installers register every shipped executable.
+foreach ($root in 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths', 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths') {
+  $p = Get-ItemProperty -Path (Join-Path $root $exe) -ErrorAction SilentlyContinue
+  if ($p -and $p.'(default)') { Start-Process -FilePath $p.'(default)'; Write-Output ("OK|app-paths|" + $p.'(default)'); exit 0 }
+}
+
+# 2. Anything on PATH (winget/CLI tools, portable exes).
+$cmd = Get-Command $exe -ErrorAction SilentlyContinue
+if ($cmd -and $cmd.Source) { Start-Process -FilePath $cmd.Source; Write-Output ("OK|path|" + $cmd.Source); exit 0 }
+
+# 3. Start Menu shortcuts — covers Steam games, UWP-pinned apps, everything
+#    the user would see in their own Start menu.
+$roots = @("$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs", "$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs")
+$best = $null
+foreach ($root in $roots) {
+  if (-not (Test-Path $root)) { continue }
+  $hits = Get-ChildItem -Path $root -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -like "*$name*" }
+  foreach ($hit in $hits) {
+    if ($hit.BaseName -ieq $name) { $best = $hit; break }
+    if (-not $best) { $best = $hit }
+  }
+  if ($best -and $best.BaseName -ieq $name) { break }
+}
+if ($best) { Start-Process -FilePath $best.FullName; Write-Output ("OK|start-menu|" + $best.FullName); exit 0 }
+
+# 4. Let the shell resolve it (App Paths on 32-bit hives, shell verbs).
+Start-Process -FilePath $exe
+if ($?) { Write-Output ("OK|shell|" + $exe); exit 0 }
+
+Write-Output "MISS|$name"
+exit 0`;
+
+  const out = await runPowerShell(script, 15_000);
+  const line = out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
+  if (line.startsWith("OK|")) {
+    const [, method, resolved = ""] = line.split("|");
+    return { app: name.toLowerCase(), resolved, method };
+  }
+  throw new SystemBridgeError(
+    "UNKNOWN_APP",
+    `Could not find an application named "${name}" in the catalog, registry, PATH, or Start Menu. Try the program's exact Start-Menu name.`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// File & folder resolution — "open the file gptimage.png in my Downloads".
+// Searches the user's real profile folders and opens the best match with the
+// default Windows association; folders open in File Explorer.
+// ---------------------------------------------------------------------------
+
+const SEARCH_ROOTS = [
+  "Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos",
+  "OneDrive/Desktop", "OneDrive/Documents", "OneDrive/Pictures",
+];
+
+function safeFileQuery(raw: string): string {
+  const query = (raw || "").trim();
+  if (!query) throw new SystemBridgeError("MISSING_QUERY", "Specify a file or folder name to search for.");
+  const cleaned = query.replace(/[^\p{L}\p{N} .\-_'&()+*?[\]]/gu, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.includes("..")) {
+    throw new SystemBridgeError("BLOCKED", "File searches accept plain file names only.");
+  }
+  return cleaned;
+}
+
+export type FileSearchResult = {
+  query: string;
+  matches: Array<{ name: string; path: string; kind: "file" | "folder"; bytes: number | null }>;
+  opened?: string;
+  revealed?: boolean;
+};
+
+export async function findAndOpenFileOrFolder(
+  query: string,
+  opts: { open?: boolean; reveal?: boolean } = {},
+): Promise<FileSearchResult> {
+  assertControlAccess("control");
+
+  assertWindows("File search");
+  const q = safeFileQuery(query);
+  const pattern = (q.includes("*") || q.includes("?") ? q : `*${q}*`).replace(/'/g, "''");
+
+  const rootExprs = SEARCH_ROOTS.map((rel) => `"$env:USERPROFILE\\${rel.replace(/'/g, "''")}"`).join(", ");
+  const script = `$ErrorActionPreference = 'SilentlyContinue'
+$roots = @(${rootExprs}) | Where-Object { Test-Path $_ }
+$hits = Get-ChildItem -Path $roots -Recurse -Depth 6 -Force -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -like '${pattern}' } |
+  Sort-Object { if ($_.PSIsContainer) { 0 } else { 1 } }, { $_.FullName.Length } |
+  Select-Object -First 8
+$rows = @()
+foreach ($h in $hits) {
+  $rows += [PSCustomObject]@{
+    name = $h.Name
+    path = $h.FullName
+    kind = if ($h.PSIsContainer) { 'folder' } else { 'file' }
+    bytes = if ($h.PSIsContainer) { $null } else { $h.Length }
+  }
+}
+$rows | ConvertTo-Json -Compress`;
+
+  const out = await runPowerShell(script, 20_000);
+  let rows: Array<{ name: string; path: string; kind: string; bytes: number | null }> = [];
+  if (out.trim()) {
+    try {
+      const parsed = JSON.parse(out.trim().split(/\r?\n/).filter(Boolean).pop() || "[]");
+      rows = (Array.isArray(parsed) ? parsed : [parsed]).filter((r) => r && r.path);
+    } catch {
+      rows = [];
+    }
+  }
+  const matches = rows.map((r) => ({
+    name: String(r.name),
+    path: String(r.path),
+    kind: (r.kind === "folder" ? "folder" : "file") as "file" | "folder",
+    bytes: typeof r.bytes === "number" ? r.bytes : null,
+  }));
+
+  const result: FileSearchResult = { query: q, matches };
+  const best = matches[0];
+  if (best && (opts.open || opts.reveal)) {
+    const escaped = best.path.replace(/'/g, "''");
+    if (opts.reveal) {
+      await runPowerShell(`Start-Process explorer.exe -ArgumentList '/select,', "'${escaped}'"`, 10_000);
+      result.revealed = true;
+      result.opened = best.path;
+    } else if (best.kind === "folder") {
+      await runPowerShell(`Start-Process explorer.exe -FilePath '${escaped}'`, 10_000);
+      result.opened = best.path;
+    } else {
+      await runPowerShell(`Start-Process -FilePath '${escaped}'`, 10_000);
+      result.opened = best.path;
+    }
+  }
+  return result;
+}
+
+export async function openFolderInExplorer(folderPath: string): Promise<{ opened: string }> {
+  assertControlAccess("control");
+  assertWindows("Explorer navigation");
+  const target = (folderPath || "").trim().replace(/'/g, "''");
+  if (!target || /[;&|`$]/.test(folderPath) || folderPath.includes("..")) {
+    throw new SystemBridgeError("BLOCKED", "Provide a plain absolute folder path.");
+  }
+  const knownFolders: Record<string, string> = {
+    downloads: "$env:USERPROFILE\\Downloads",
+    documents: "$env:USERPROFILE\\Documents",
+    desktop: "$env:USERPROFILE\\Desktop",
+    pictures: "$env:USERPROFILE\\Pictures",
+    music: "$env:USERPROFILE\\Music",
+    videos: "$env:USERPROFILE\\Videos",
+  };
+  const expr = knownFolders[target.toLowerCase()] || `'${target}'`;
+  await runPowerShell(`Start-Process explorer.exe -FilePath (${expr})`, 10_000);
+  return { opened: folderPath };
+}
+
+// ---------------------------------------------------------------------------
+// Desktop-wide window commands & process control — the Python-assistant
+// feature set (minimize all, list/kill processes), hardened.
+// ---------------------------------------------------------------------------
+
+export async function minimizeAllWindows(restore = false): Promise<{ action: string }> {
+  assertControlAccess("control");
+  assertWindows("Desktop window management");
+  const verb = restore ? "UndoMinimizeALL" : "MinimizeAll";
+  await runPowerShell(`$shell = New-Object -ComObject Shell.Application; $shell.${verb}()`, 8_000);
+  return { action: restore ? "restore_all" : "minimize_all" };
+}
+
+export type ProcessRow = { pid: number; name: string; cpu: number | null; memoryMb: number | null; title: string };
+
+export async function listProcesses(limit = 20): Promise<ProcessRow[]> {
+  assertControlAccess("observe");
+  assertWindows("Process listing");
+  const capped = Math.max(1, Math.min(40, Math.round(limit)));
+  const out = await runPowerShell(
+    `Get-Process | Where-Object { $_.Id -ne $PID } | Sort-Object CPU -Descending | Select-Object -First ${capped} Id, ProcessName, CPU, @{ n = 'WS_MB'; e = { [math]::Round($_.WorkingSet64 / 1MB, 1) } }, MainWindowTitle | ConvertTo-Json -Compress`,
+    12_000,
+  );
+  if (!out.trim()) return [];
+  const parsed = parseJsonOutput<Record<string, unknown> | Array<Record<string, unknown>>>(out);
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  return rows
+    .filter((r) => r && r.Id != null)
+    .map((r) => ({
+      pid: Number(r.Id),
+      name: String(r.ProcessName || ""),
+      cpu: typeof r.CPU === "number" ? Math.round(r.CPU * 10) / 10 : null,
+      memoryMb: typeof r.WS_MB === "number" ? r.WS_MB : null,
+      title: String(r.MainWindowTitle || ""),
+    }));
+}
+
+export async function killProcess(target: string): Promise<{ killed: string[] }> {
+  assertControlAccess("control", true);
+  assertWindows("Process termination");
+  const raw = (target || "").trim();
+  if (!raw) throw new SystemBridgeError("MISSING_TARGET", "Specify a process name or PID to stop.");
+
+  if (/^\d+$/.test(raw)) {
+    const pid = Number(raw);
+    if (pid <= 4) throw new SystemBridgeError("BLOCKED", "Critical system processes cannot be stopped.");
+    const criticalSql = Array.from(CRITICAL_PROCESS_NAMES).join(",");
+    const out = await runPowerShell(`$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p -and '${criticalSql}' -split ',' -contains $p.ProcessName.ToLower()) { Write-Output 'blocked' } else { Stop-Process -Id ${pid} -Force -ErrorAction Stop; Write-Output ('ok|' + $pid) }`, 10_000);
+    if (!out.includes("ok|")) throw new SystemBridgeError("BLOCKED", "That process is protected or no longer running.");
+    return { killed: [String(pid)] };
+  }
+
+  const name = raw.replace(/[^\p{L}\p{N} ._-]/gu, "");
+  if (!name) throw new SystemBridgeError("BLOCKED", "Invalid process name.");
+  if (CRITICAL_PROCESS_NAMES.has(name.toLowerCase())) {
+    throw new SystemBridgeError("BLOCKED", `"${name}" is a protected system process and cannot be stopped.`);
+  }
+  const criticalSql = Array.from(CRITICAL_PROCESS_NAMES).join(",");
+  const out = await runPowerShell(
+    `$procs = Get-Process -Name '${name.replace(/'/g, "''")}' -ErrorAction SilentlyContinue; if (-not $procs) { Write-Output 'none' } else { $stopped = @(); foreach ($p in $procs) { if ('${criticalSql}' -split ',' -notcontains $p.ProcessName.ToLower()) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; $stopped += $p.Id } }; Write-Output ('ok|' + ($stopped -join ',')) }`,
+    12_000,
+  );
+  if (!out.includes("ok|")) throw new SystemBridgeError("NOT_FOUND", `No running process named "${name}".`);
+  const killed = (out.split("|")[1] || "").split(",").filter(Boolean);
+  if (!killed.length) throw new SystemBridgeError("BLOCKED", "All matching processes are protected system processes.");
+  return { killed };
 }
 
 export async function focusWindow(titleSubstring: string): Promise<{ focused: boolean }> {
+  assertControlAccess("control");
+
   assertWindows("Window focus");
   const needle = (titleSubstring || "").trim().replace(/'/g, "''");
   if (!needle) throw new SystemBridgeError("MISSING_WINDOW", "Specify a window title to focus.");
@@ -702,11 +997,14 @@ export async function focusWindow(titleSubstring: string): Promise<{ focused: bo
 export type DesktopWindowsResult = { windows: DesktopWindow[] };
 
 export async function listDesktopWindows(limit = 25): Promise<DesktopWindow[]> {
+  assertControlAccess("observe");
+
   assertWindows("Window listing");
   const out = await runPowerShell(
     `Get-Process | Where-Object { $_.MainWindowTitle } | Sort-Object MainWindowTitle -Unique | Select-Object -First ${Math.min(Math.max(1, limit), 50)} @{ n = 'process'; e = { $_.ProcessName } }, @{ n = 'title'; e = { $_.MainWindowTitle } } | ConvertTo-Json -Compress`,
     12_000,
   );
+  if (!out.trim()) return [];
   const parsed = parseJsonOutput<DesktopWindow | DesktopWindow[]>(out);
   const rows = Array.isArray(parsed) ? parsed : [parsed];
   return rows.filter((r) => r && r.title).map((r) => ({ process: String(r.process || ""), title: String(r.title || "") }));
@@ -719,6 +1017,8 @@ export async function listDesktopWindows(limit = 25): Promise<DesktopWindow[]> {
 export type ScreenshotResult = { name: string; path: string; url: string; bytes: number };
 
 export async function takeScreenScreenshot(label?: string): Promise<ScreenshotResult> {
+  assertControlAccess("observe");
+
   assertWindows("Screen capture");
   const dir = ensureDir(screenshotDir());
   const stamp = new Date();
@@ -769,6 +1069,8 @@ function findChromiumBinary(): string | null {
 export type PdfResult = { name: string; path: string; url: string; sourceUrl: string };
 
 export async function savePageAsPdf(rawUrl: string, label?: string): Promise<PdfResult> {
+  assertControlAccess("control");
+
   assertWindows("Page-to-PDF");
   const browser = findChromiumBinary();
   if (!browser) {
@@ -920,6 +1222,8 @@ export type RealInputGateResult =
   | { granted: false; reason: string };
 
 export async function gateRealInput(mode: InputMode, idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS): Promise<RealInputGateResult> {
+  if (mode !== "agent_owned") assertControlAccess("control");
+
   if (mode === "takeover") return { granted: true };
   const idle = await getUserIdleSeconds();
   const permission = resolveInputPermission(mode, idle, idleThresholdSeconds);
@@ -955,6 +1259,7 @@ async function performRealInput(
   actionScript: (coords: { width: number; height: number }) => string,
   idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS,
   performedLabel = "real-input",
+  scriptedDelayMs = 0,
 ): Promise<RealInputResult> {
   assertWindows("Real input control");
   const gate = await gateRealInput(mode, idleThresholdSeconds);
@@ -962,21 +1267,85 @@ async function performRealInput(
     throw new SystemBridgeError("INPUT_BUSY", gate.reason, false);
   }
   const screen = await requireScreenSize();
-  await runPowerShell(`${bootstrap()}\n${actionScript(screen)}`, 12_000);
+  // Permission may have expired or been revoked during the OS observation above.
+  assertControlAccess("control", !["mouse-move", "scroll"].includes(performedLabel));
+  // Humanized plans can script seconds of motion; scale the timeout so a
+  // natural typing rhythm or glide is never cut off mid-action.
+  await runPowerShell(`${bootstrap()}\n${actionScript(screen)}`, 12_000 + scriptedDelayMs + 2_500);
   return { performed: performedLabel, granted: true, screen };
 }
 
-export async function realMouseMove(mode: InputMode, xNorm: number, yNorm: number): Promise<RealInputResult> {
-  return performRealInput(
-    mode,
-    (screen) => {
-      const x = clampNorm(xNorm) / 1000 * (screen.width - 1);
-      const y = clampNorm(yNorm) / 1000 * (screen.height - 1);
-      return `[UserInput]::SetCursorPos([int]${Math.round(x)}, [int]${Math.round(y)}) | Out-Null`;
-    },
-    mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
-    "mouse-move",
+/** Current cursor position, normalized to the 0–1000 engine grid. */
+export async function getCursorPosition(): Promise<{ xNorm: number; yNorm: number } | null> {
+  assertWindows("Cursor position");
+  const screen = await requireScreenSize();
+  const out = await runPowerShell(
+    `Add-Type -AssemblyName System.Windows.Forms | Out-Null\n${bootstrap()}\n$p = [System.Windows.Forms.Cursor]::Position; Write-Output ('' + $p.X + ',' + $p.Y)`,
+    8_000,
   );
+  const match = out.trim().match(/^(\d+),(\d+)$/m);
+  if (!match) return null;
+  const x = Number(match[1]);
+  const y = Number(match[2]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { xNorm: Math.round((x / Math.max(1, screen.width - 1)) * 1000), yNorm: Math.round((y / Math.max(1, screen.height - 1)) * 1000) };
+}
+
+function pixel(screen: { width: number; height: number }, normX: number, normY: number): { x: number; y: number } {
+  return {
+    x: Math.round((clampNorm(normX) / 1000) * (screen.width - 1)),
+    y: Math.round((clampNorm(normY) / 1000) * (screen.height - 1)),
+  };
+}
+
+function clickFlags(button: "left" | "right" | "middle"): string {
+  if (button === "right") return "[UserInput]::Click([UserInput]::RIGHTDOWN, [UserInput]::RIGHTUP)";
+  if (button === "middle") return "[UserInput]::Click([UserInput]::MIDDLEDOWN, [UserInput]::MIDDLEUP)";
+  return "[UserInput]::Click([UserInput]::LEFTDOWN, [UserInput]::LEFTUP)";
+}
+
+function cursorMotionProfile(opts?: { motionProfile?: MotorMotionProfile }): MotorMotionProfile {
+  return opts?.motionProfile ?? getMotorPreferences().motionProfile;
+}
+
+export async function realMouseMove(mode: InputMode, xNorm: number, yNorm: number): Promise<RealInputResult> {
+  const profile = cursorMotionProfile();
+  const prefs = getMotorPreferences();
+  if (profile === "instant") {
+    return performRealInput(
+      mode,
+      (screen) => {
+        const p = pixel(screen, xNorm, yNorm);
+        return `[UserInput]::SetCursorPos([int]${p.x}, [int]${p.y}) | Out-Null`;
+      },
+      mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
+      "mouse-move",
+    );
+  }
+  // Glide/human travel: query the live cursor, plan, and script the approach.
+  assertWindows("Real input control");
+  const gate = await gateRealInput(mode, mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS);
+  if (!gate.granted) throw new SystemBridgeError("INPUT_BUSY", gate.reason, false);
+  const screen = await requireScreenSize();
+  const from = await getCursorPosition();
+  const path = planCursorPath({
+    fromX: from?.xNorm ?? xNorm,
+    fromY: from?.yNorm ?? yNorm,
+    toX: xNorm,
+    toY: yNorm,
+    profile,
+    moveSpeed: prefs.moveSpeed,
+    screen,
+  });
+  const script = path
+    .map((w) => {
+      const p = pixel(screen, w.x, w.y);
+      return `[UserInput]::SetCursorPos([int]${p.x}, [int]${p.y}) | Out-Null; Start-Sleep -Milliseconds ${w.delayMs}`;
+    })
+    .join("\n");
+  assertControlAccess("control");
+  await runPowerShell(`${bootstrap()}\n${script}`, 12_000 + totalDelayMs(path) + 2_500);
+  return { performed: "mouse-move", granted: true, screen };
 }
 
 export async function realMouseMoveRelative(
@@ -984,9 +1353,13 @@ export async function realMouseMoveRelative(
   dx: number,
   dy: number,
 ): Promise<{ moved: true; dx: number; dy: number }> {
+  assertControlAccess("control");
   assertWindows("Relative mouse move");
+  const gate = await gateRealInput(mode);
+  if (!gate.granted) throw new SystemBridgeError("INPUT_BUSY", gate.reason, false);
   const clampedX = Math.max(-500, Math.min(500, Math.round(dx)));
   const clampedY = Math.max(-500, Math.min(500, Math.round(dy)));
+  assertControlAccess("control");
   await runPowerShell(`${bootstrap()}\n[UserInput]::MoveRelative(${clampedX}, ${clampedY})`, 5_000);
   return { moved: true, dx: clampedX, dy: clampedY };
 }
@@ -996,17 +1369,63 @@ export async function realMouseClick(
   xNorm?: number,
   yNorm?: number,
   button: "left" | "right" | "middle" = "left",
-  opts?: { double?: boolean },
+  opts?: { double?: boolean; motionProfile?: MotorMotionProfile },
 ): Promise<RealInputResult> {
+  assertControlAccess("control", true);
+  const prefs = getMotorPreferences();
+  const profile = opts?.motionProfile ?? prefs.motionProfile;
+  const hasTarget = xNorm !== undefined && yNorm !== undefined;
+
+  const clickScript = (screen: { width: number; height: number }): string => {
+    const flags = clickFlags(button);
+    if (!hasTarget) return flags;
+    const p = pixel(screen, xNorm!, yNorm!);
+    if (profile === "instant") {
+      // Legacy teleport: arrive, brief settle, click.
+      return `[UserInput]::SetCursorPos([int]${p.x}, [int]${p.y}) | Out-Null; Start-Sleep -Milliseconds ${prefs.preClickDelayMs}; ${flags}`;
+    }
+    // Glide/human: the approach path was planned from the live cursor below;
+    // the script body receives only the final arrival + press.
+    return `Start-Sleep -Milliseconds ${prefs.preClickDelayMs}; ${flags}`;
+  };
+
+  if (hasTarget && profile !== "instant") {
+    assertWindows("Real input control");
+    const gate = await gateRealInput(mode, mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS);
+    if (!gate.granted) throw new SystemBridgeError("INPUT_BUSY", gate.reason, false);
+    const screen = await requireScreenSize();
+    const from = await getCursorPosition();
+    const path = planCursorPath({
+      fromX: from?.xNorm ?? xNorm!,
+      fromY: from?.yNorm ?? yNorm!,
+      toX: xNorm!,
+      toY: yNorm!,
+      profile,
+      moveSpeed: prefs.moveSpeed,
+      screen,
+    });
+    const travel = path
+      .map((w) => {
+        const p = pixel(screen, w.x, w.y);
+        return `[UserInput]::SetCursorPos([int]${p.x}, [int]${p.y}) | Out-Null; Start-Sleep -Milliseconds ${w.delayMs}`;
+      })
+      .join("\n");
+    const gap = Math.max(60, Math.min(400, prefs.doubleClickGapMs));
+    const press = opts?.double
+      ? `${clickScript(screen)}; Start-Sleep -Milliseconds ${gap}; ${clickFlags(button)}`
+      : clickScript(screen);
+    // Permission may have expired or been revoked during the observation above.
+    assertControlAccess("control", true);
+    await runPowerShell(`${bootstrap()}\n${travel}\n${press}`, 12_000 + totalDelayMs(path) + 2_500);
+    return { performed: `${button}-click`, granted: true, screen };
+  }
+
   return performRealInput(
     mode,
     (screen) => {
-      const move =
-        xNorm !== undefined && yNorm !== undefined
-          ? `[UserInput]::SetCursorPos([int]${Math.round((clampNorm(xNorm) / 1000) * (screen.width - 1))}, [int]${Math.round((clampNorm(yNorm) / 1000) * (screen.height - 1))}) | Out-Null; Start-Sleep -Milliseconds 60`
-          : "";
-      const flags = button === "right" ? "[UserInput]::Click([UserInput]::RIGHTDOWN, [UserInput]::RIGHTUP)" : button === "middle" ? "[UserInput]::Click([UserInput]::MIDDLEDOWN, [UserInput]::MIDDLEUP)" : "[UserInput]::Click([UserInput]::LEFTDOWN, [UserInput]::LEFTUP)";
-      return `${move}${flags}${opts?.double ? `; Start-Sleep -Milliseconds 90; ${flags}` : ""}`;
+      const gap = Math.max(60, Math.min(400, prefs.doubleClickGapMs));
+      const body = clickScript(screen);
+      return opts?.double ? `${body}; Start-Sleep -Milliseconds ${gap}; ${clickFlags(button)}` : body;
     },
     mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
     `${button}-click`,
@@ -1014,28 +1433,41 @@ export async function realMouseClick(
 }
 
 export async function realMouseScroll(mode: InputMode, dyNorm: number): Promise<RealInputResult> {
-  const notches = Math.max(-12, Math.min(12, Math.round(dyNorm / 120)));
+  const prefs = getMotorPreferences();
+  const plan = planScrollNotches({ dyNorm, prefs });
+  const scripted = plan.map((s) => (s.notches === 0 ? "" : `[UserInput]::ScrollWheel(${s.notches})`) + (s.delayMs ? `; Start-Sleep -Milliseconds ${s.delayMs}` : "")).filter(Boolean).join("\n");
   return performRealInput(
     mode,
-    () => `[UserInput]::Wheel(${notches})`,
+    () => scripted || "[UserInput]::ScrollWheel(0)",
     mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
     "scroll",
+    totalDelayMs(plan),
   );
 }
 
 export async function realTypeText(mode: InputMode, text: string): Promise<RealInputResult> {
+  assertControlAccess("control", true);
   const capped = (text || "").slice(0, 400);
   if (!capped) throw new SystemBridgeError("MISSING_TEXT", "Text to type is required.");
-  const escaped = escapeSendKeysText(capped).replace(/'/g, "''");
+  const prefs = getMotorPreferences();
+  const plan = planTypingChunks({ text: capped, wpm: prefs.typingWpm, natural: prefs.naturalTyping });
+  const script = plan
+    .map((c) => {
+      const escaped = escapeSendKeysText(c.chunk).replace(/'/g, "''");
+      return `Add-Type -AssemblyName System.Windows.Forms | Out-Null; [System.Windows.Forms.SendKeys]::SendWait('${escaped}')${c.delayMs ? `; Start-Sleep -Milliseconds ${c.delayMs}` : ""}`;
+    })
+    .join("\n");
   return performRealInput(
     mode,
-    () => `Add-Type -AssemblyName System.Windows.Forms | Out-Null; [System.Windows.Forms.SendKeys]::SendWait('${escaped}')`,
+    () => script,
     mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
     "type-text",
+    totalDelayMs(plan),
   );
 }
 
 export async function realPressHotkey(mode: InputMode, combo: string): Promise<RealInputResult> {
+  assertControlAccess("control", true);
   const validated = validateHotkey(combo);
   if (!validated.ok) {
     throw new SystemBridgeError("HOTKEY_BLOCKED", validated.reason);
@@ -1054,12 +1486,144 @@ function clampNorm(value: number): number {
 }
 
 // Rate limiter shared by mission loops so real-input bursts stay human-paced.
+// The gap is operator-owned via the paceGapMs motor preference.
 let lastRealInputAt = 0;
-const MIN_REAL_INPUT_GAP_MS = 250;
 
 export async function respectHumanPace(): Promise<void> {
+  const prefs = getMotorPreferences();
+  const gapMs = Math.max(50, Math.min(2000, prefs.paceGapMs));
   const now = Date.now();
-  const waitMs = Math.max(0, MIN_REAL_INPUT_GAP_MS - (now - lastRealInputAt));
+  const waitMs = Math.max(0, gapMs - (now - lastRealInputAt));
   if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
   lastRealInputAt = Date.now();
+}
+
+export async function realMouseDrag(
+  mode: InputMode,
+  startXNorm: number,
+  startYNorm: number,
+  endXNorm: number,
+  endYNorm: number,
+): Promise<RealInputResult> {
+  assertControlAccess("control", true);
+  const prefs = getMotorPreferences();
+  return performRealInput(
+    mode,
+    (screen) => {
+      const s = pixel(screen, startXNorm, startYNorm);
+      const e = pixel(screen, endXNorm, endYNorm);
+      // Drag() sleeps 15 ms between interpolation steps; derive the step count
+      // from the operator's dragSpeed so slow drags crawl and fast drags snap.
+      const distancePx = Math.hypot(e.x - s.x, e.y - s.y);
+      const pxPerMs = 0.5 + prefs.dragSpeed * 0.35;
+      const steps = Math.max(5, Math.min(80, Math.round(distancePx / pxPerMs / 15)));
+      return `[UserInput]::Drag(${s.x}, ${s.y}, ${e.x}, ${e.y}, ${steps})`;
+    },
+    mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
+    "mouse-drag",
+    Math.hypot(
+      ((clampNorm(endXNorm) - clampNorm(startXNorm)) / 1000) * 1919,
+      ((clampNorm(endYNorm) - clampNorm(startYNorm)) / 1000) * 1079,
+    ) / (0.5 + prefs.dragSpeed * 0.35),
+  );
+}
+
+export async function realMouseDown(
+  mode: InputMode,
+  button: "left" | "right" | "middle" = "left",
+): Promise<RealInputResult> {
+  assertControlAccess("control", true);
+  const flag = button === "right" ? "[UserInput]::RIGHTDOWN" : button === "middle" ? "[UserInput]::MIDDLEDOWN" : "[UserInput]::LEFTDOWN";
+  return performRealInput(
+    mode,
+    () => `[UserInput]::MouseDown(${flag})`,
+    mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
+    `mouse-down-${button}`,
+  );
+}
+
+export async function realMouseUp(
+  mode: InputMode,
+  button: "left" | "right" | "middle" = "left",
+): Promise<RealInputResult> {
+  assertControlAccess("control", true);
+  const flag = button === "right" ? "[UserInput]::RIGHTUP" : button === "middle" ? "[UserInput]::MIDDLEUP" : "[UserInput]::LEFTUP";
+  return performRealInput(
+    mode,
+    () => `[UserInput]::MouseUp(${flag})`,
+    mode === "takeover" ? 0 : DEFAULT_IDLE_THRESHOLD_SECONDS,
+    `mouse-up-${button}`,
+  );
+}
+
+export async function takeScreenScreenshotBase64(): Promise<{ base64: string; width: number; height: number }> {
+  assertControlAccess("observe");
+
+  assertWindows("Screen capture");
+  const script = `${bootstrap()}
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+$graphics = [System.Drawing.Graphics]::FromImage($bmp)
+$graphics.CopyFromScreen($bounds.X, $bounds.Y, 0, 0, $bmp.Size)
+$graphics.Dispose()
+$ms = New-Object System.IO.MemoryStream
+$bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+$bytes = $ms.ToArray()
+$ms.Dispose()
+$bmp.Dispose()
+[PSCustomObject]@{
+  width = $bounds.Width
+  height = $bounds.Height
+  base64 = [Convert]::ToBase64String($bytes)
+} | ConvertTo-Json -Compress`;
+
+  const out = await runPowerShell(script, 15_000);
+  const parsed = parseJsonOutput<{ width: number; height: number; base64: string }>(out);
+  return parsed;
+}
+
+export async function manageWindow(
+  action: "minimize" | "maximize" | "restore" | "close" | "snap" | "focus",
+  titleSubstring: string,
+  side: "left" | "right" | "top" | "bottom" = "left",
+): Promise<{ success: boolean; action: string; title: string }> {
+  assertControlAccess("control", true);
+
+  assertWindows("Window management");
+  const needle = (titleSubstring || "").trim().replace(/'/g, "''");
+  if (!needle) throw new SystemBridgeError("MISSING_WINDOW", "Specify a window title.");
+  const script = `${bootstrap()}
+$procs = Get-Process | Where-Object { $_.MainWindowTitle -like '*${needle}*' -and $_.MainWindowHandle -ne 0 }
+if (-not $procs) {
+  Write-Output 'not_found'
+  exit 0
+}
+$h = $procs[0].MainWindowHandle
+switch ('${action}') {
+  'focus' {
+    $shell = New-Object -ComObject WScript.Shell
+    $shell.AppActivate('${needle}') | Out-Null
+  }
+  'minimize' { [Sys]::ShowWindow($h, [Sys]::SW_MINIMIZE) | Out-Null }
+  'maximize' { [Sys]::ShowWindow($h, [Sys]::SW_MAXIMIZE) | Out-Null }
+  'restore' { [Sys]::ShowWindow($h, [Sys]::SW_RESTORE) | Out-Null }
+  'close' { [Sys]::PostMessage($h, [Sys]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  'snap' {
+    Add-Type -AssemblyName System.Windows.Forms
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $halfW = [int]($screen.Width / 2)
+    $halfH = [int]($screen.Height / 2)
+    switch ('${side}') {
+      'left'   { [Sys]::MoveWindow($h, $screen.X, $screen.Y, $halfW, $screen.Height, $true) | Out-Null }
+      'right'  { [Sys]::MoveWindow($h, $screen.X + $halfW, $screen.Y, $halfW, $screen.Height, $true) | Out-Null }
+      'top'    { [Sys]::MoveWindow($h, $screen.X, $screen.Y, $screen.Width, $halfH, $true) | Out-Null }
+      'bottom' { [Sys]::MoveWindow($h, $screen.X, $screen.Y + $halfH, $screen.Width, $halfH, $true) | Out-Null }
+    }
+  }
+}
+Write-Output 'ok'`;
+  const out = await runPowerShell(script, 10_000);
+  return { success: out.trim() === "ok", action, title: titleSubstring };
 }

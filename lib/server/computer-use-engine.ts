@@ -1,3 +1,4 @@
+import { assertControlAccess } from "@/lib/security/control-session";
 import "server-only";
 
 import { exec } from "node:child_process";
@@ -587,6 +588,7 @@ export async function executeAction(
       }
 
       case "run_cli": {
+        assertControlAccess("control", true);
         const cmd = action.value || "node -v";
         // Enforce safe command execution (extended guardrail vocabulary).
         const blockedPattern = isBlockedCommand(cmd);

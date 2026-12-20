@@ -1,7 +1,20 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, RefreshCw, Home, ChevronDown, ChevronUp } from "lucide-react";
+import { RefreshCw, Home, ChevronDown, ChevronUp } from "lucide-react";
+
+const RELOAD_GUARD_KEY = "agentic_chunk_reload_at";
+const RELOAD_GUARD_MS = 10_000;
+
+function isChunkLoadError(error: Error | undefined) {
+  const text = `${error?.name || ""} ${error?.message || ""}`;
+  return (
+    text.includes("ChunkLoadError") ||
+    text.includes("Loading chunk") ||
+    text.includes("Failed to load chunk") ||
+    text.includes("Failed to fetch dynamically imported module")
+  );
+}
 
 export default function GlobalErrorBoundary({
   error,
@@ -10,6 +23,10 @@ export default function GlobalErrorBoundary({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  // Stale chunks after a rebuild self-heal via a silent reload; render nothing
+  // so no error dialog flashes while the page refreshes.
+  const chunkError = isChunkLoadError(error);
+  const [reloadStalled, setReloadStalled] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
 
   useEffect(() => {
@@ -29,15 +46,25 @@ export default function GlobalErrorBoundary({
       }).catch(() => {});
     } catch {}
 
-    // Auto-heal chunk load error resulting from background rebuilds
-    if (
-      error?.message?.includes("ChunkLoadError") ||
-      error?.message?.includes("Loading chunk") ||
-      error?.message?.includes("Failed to fetch dynamically imported module")
-    ) {
-      window.location.reload();
+    if (chunkError) {
+      // Reload once; if the same chunk error returns within the guard window
+      // (e.g. the server is down), stop looping and surface the fallback.
+      let lastReload = 0;
+      try {
+        lastReload = Number(sessionStorage.getItem(RELOAD_GUARD_KEY) || 0);
+      } catch {}
+      if (Date.now() - lastReload > RELOAD_GUARD_MS) {
+        try {
+          sessionStorage.setItem(RELOAD_GUARD_KEY, String(Date.now()));
+          window.location.reload();
+          return;
+        } catch {}
+      }
+      setReloadStalled(true);
     }
-  }, [error]);
+  }, [error, chunkError]);
+
+  if (chunkError && !reloadStalled) return null;
 
   return (
     <div
@@ -54,56 +81,40 @@ export default function GlobalErrorBoundary({
     >
       <div
         style={{
-          maxWidth: "460px",
+          maxWidth: "420px",
           width: "100%",
           background: "linear-gradient(135deg, #0e1726 0%, #0b1120 100%)",
-          border: "1px solid rgba(56, 189, 248, 0.25)",
-          borderRadius: "16px",
-          padding: "28px 20px",
+          border: "1px solid rgba(56, 189, 248, 0.2)",
+          borderRadius: "12px",
+          padding: "22px 18px",
           textAlign: "center",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.8)",
         }}
       >
-        <div
-          style={{
-            width: "52px",
-            height: "52px",
-            borderRadius: "50%",
-            background: "rgba(56, 189, 248, 0.12)",
-            border: "1px solid rgba(56, 189, 248, 0.3)",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            marginBottom: "14px",
-            color: "#38bdf8",
-          }}
-        >
-          <AlertTriangle size={26} />
-        </div>
-        <h2 style={{ fontSize: "18px", fontWeight: 700, margin: "0 0 6px 0", color: "#ffffff" }}>
-          Control Center Session Restored
+        <h2 style={{ fontSize: "15px", fontWeight: 600, margin: "0 0 6px 0", color: "#e2e8f0" }}>
+          {chunkError ? "The interface could not refresh automatically." : "Something went wrong on this page."}
         </h2>
-        <p style={{ fontSize: "12px", color: "#94a3b8", margin: "0 0 16px 0", lineHeight: 1.5 }}>
-          The desktop interface encountered a client session transition. Click Reload to resume your session with synchronized state.
+        <p style={{ fontSize: "12px", color: "#94a3b8", margin: "0 0 14px 0", lineHeight: 1.5 }}>
+          {chunkError
+            ? "A rebuilt interface could not be reloaded. Check that the server is running, then reload."
+            : "Reload the page to resume your session with synchronized state."}
         </p>
 
         {error?.message && (
           <div
             style={{
-              background: "rgba(239, 68, 68, 0.08)",
-              border: "1px solid rgba(239, 68, 68, 0.2)",
+              background: "rgba(239, 68, 68, 0.06)",
+              border: "1px solid rgba(239, 68, 68, 0.15)",
               borderRadius: "8px",
-              padding: "10px 12px",
-              marginBottom: "16px",
+              padding: "8px 10px",
+              marginBottom: "14px",
               textAlign: "left",
               fontSize: "11px",
               color: "#fca5a5",
               wordBreak: "break-word",
             }}
           >
-            <div style={{ fontWeight: 600, marginBottom: "4px" }}>
-              Diagnostic: {error.name || "Error"}: {error.message}
-            </div>
+            {error.message}
             {error.stack && (
               <div>
                 <button
@@ -116,6 +127,7 @@ export default function GlobalErrorBoundary({
                     fontSize: "10px",
                     cursor: "pointer",
                     padding: 0,
+                    marginTop: "4px",
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "3px",
@@ -154,7 +166,7 @@ export default function GlobalErrorBoundary({
               }
             }}
             style={{
-              padding: "9px 18px",
+              padding: "8px 16px",
               background: "linear-gradient(135deg, #38bdf8 0%, #2563eb 100%)",
               color: "#ffffff",
               border: "none",
@@ -167,7 +179,7 @@ export default function GlobalErrorBoundary({
               gap: "6px",
             }}
           >
-            <RefreshCw size={14} /> Reload Interface
+            <RefreshCw size={14} /> Reload
           </button>
           <button
             type="button"
@@ -180,7 +192,7 @@ export default function GlobalErrorBoundary({
               }
             }}
             style={{
-              padding: "9px 18px",
+              padding: "8px 16px",
               background: "rgba(255, 255, 255, 0.06)",
               color: "#cbd5e1",
               border: "1px solid rgba(255, 255, 255, 0.12)",

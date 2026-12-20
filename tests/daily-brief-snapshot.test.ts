@@ -68,3 +68,18 @@ test("brief breaks equal-priority undated mentions by their real discovery time"
   const result = buildDailyBriefSnapshot({industry:0,mentions:1,newsletters:0},{mentions},now);
   assert.equal(result[0].items[0].id,"z");
 });
+
+test("brief carries attributable evidence and rejects unsafe links and unreliable freshness", () => {
+  const result = buildDailyBriefSnapshot({ industry: 5, mentions: 0, newsletters: 0 }, { industry: {
+    ...feed, checkedAt: "invalid-time", items: [
+      { ...story("safe", 90), aiSummary: "Generated synopsis", importanceReason: "Matches security focus" },
+      { ...story("unsafe", 100), url: "javascript:alert(1)" },
+    ],
+  } }, now)[0];
+  assert.equal(result.stale, true);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].publishedAt, "2026-08-25T12:00:00Z");
+  assert.equal(result.items[0].summaryKind, "generated");
+  assert.equal(result.items[0].relevanceReason, "Matches security focus");
+  assert.equal(buildDailyBriefSnapshot({ industry: 1, mentions: 0, newsletters: 0 }, { industry: { ...feed, checkedAt: "2099-01-01T00:00:00Z" } }, now)[0].stale, true);
+});

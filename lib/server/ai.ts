@@ -1,4 +1,5 @@
 import "server-only";
+import { currentExecutionSignal } from "@/lib/server/execution-context";
 
 import type { AiKeyProvider, AiModelOption } from "@/lib/types";
 import {
@@ -61,7 +62,7 @@ async function providerFetch(
   url: string,
   init: RequestInit,
 ) {
-  return aiProviderJson(provider, url, init, { timeoutMs: isLocalAiProvider(provider) ? 120_000 : 45_000 });
+  return aiProviderJson(provider, url, { ...init, signal: currentExecutionSignal() || init.signal }, { timeoutMs: isLocalAiProvider(provider) ? 120_000 : 45_000 });
 }
 
 function openAiText(payload: Record<string, unknown>) {
@@ -407,7 +408,7 @@ async function providerStreamResponse(
       ...init,
       cache: "no-store",
       redirect: "manual",
-      signal: controller.signal,
+      signal: currentExecutionSignal() ? AbortSignal.any([controller.signal, currentExecutionSignal()!]) : controller.signal,
     });
     if (!response.ok || response.redirected || !response.body) {
       await response.body?.cancel().catch(() => undefined);
@@ -790,6 +791,7 @@ export async function runConfiguredAiStream(
   try {
     return await streamProvider(provider, settings, options, forward);
   } catch (streamError) {
+    currentExecutionSignal()?.throwIfAborted();
     if (emitted.length > 0) throw streamError;
     console.warn(`[AI Stream] streaming unavailable via ${provider} (${(streamError as Error).message}); using single-shot completion.`);
     const result = await runConfiguredAi(settings, options);

@@ -364,3 +364,38 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Motor Control deck — tuning Jarvis's own mouse & keyboard. */
+.motorGrid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.motorRow {
+  display: grid;
+  grid-template-columns: 130px 1fr 84px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  cursor: default;
+}
+
+.motorRow input[type="checkbox"] {
+  justify-self: start;
+  accent-color: #38bdf8;
+  width: 15px;
+  height: 15px;
+}
+
+.motorLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -133,7 +133,13 @@ export type StoryBrief = {
 
 export type ControlCenterTab =
   | "today"
+  | "operations"
+  | "command"
+  | "memory"
+  | "automations"
+  | "evidence"
   | "work"
+  | "deepwork"
   | "codex-diff"
   | "remote"
   | "industry"
@@ -146,6 +152,7 @@ export type ControlCenterTab =
   | "computer-use"
   | "codex"
   | "missions"
+  | "reverse"
   | "media"
   | "system"
   | "settings";
@@ -354,5 +361,5 @@ export type DailyBriefSnapshotSection = {
   checkedAt: string;
   configured: boolean;
   stale: boolean;
-  items: Array<{ id: string; title: string; summary: string; url: string; source: string; importanceScore?: number }>;
+  items: Array<{ id: string; title: string; summary: string; url: string; source: string; importanceScore?: number; publishedAt?: string; relevanceReason?: string; summaryKind?: "generated" | "source" }>;
 };

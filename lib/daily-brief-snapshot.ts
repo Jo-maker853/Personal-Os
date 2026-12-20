@@ -28,6 +28,7 @@ export function buildDailyBriefSnapshot(
       : category === "mentions" ? localMentionPriority(item as LiveStory) : item);
     const candidates = sortFeedStories(normalized.filter((item) => {
       if (item.workflow?.archiveReason === "user") return false;
+      try { if (!["https:", "http:"].includes(new URL(item.url).protocol)) return false; } catch { return false; }
       const occurredAt = "receivedAt" in item ? item.receivedAt : item.publishedAt || item.discoveredAt || "";
       const time = Date.parse(occurredAt);
       return Number.isFinite(time) && time >= now - hours * 3_600_000 && time <= now + 10 * 60_000;
@@ -36,12 +37,15 @@ export function buildDailyBriefSnapshot(
       category, requestedCount: counts[category], availableCount: candidates.length,
       configured: feed?.configured || false,
       checkedAt: feed?.checkedAt || "",
-      stale: !feed?.checkedAt || now - Date.parse(feed.checkedAt) > 60 * 60_000,
+      stale: !feed?.checkedAt || !Number.isFinite(Date.parse(feed.checkedAt)) || Date.parse(feed.checkedAt) > now + 10 * 60_000 || now - Date.parse(feed.checkedAt) > 60 * 60_000,
       items: candidates.slice(0, counts[category]).map((item) => ({
         id: item.id, title: item.title,
         summary: "aiSummary" in item && item.aiSummary ? item.aiSummary : item.summary,
         url: item.url, importanceScore: item.importanceScore,
         source: "newsletterSources" in item ? item.newsletterSources.join(", ") : item.source,
+        publishedAt: "receivedAt" in item ? item.receivedAt : item.publishedAt || item.discoveredAt,
+        relevanceReason: item.importanceReason || ("matchedTerm" in item && item.matchedTerm ? `Matches your topic: ${item.matchedTerm}` : "Selected from your configured sources by recency and relevance."),
+        summaryKind: ("aiSummary" in item && item.aiSummary) || ("curationMode" in item && item.curationMode && item.curationMode !== "local") ? "generated" as const : "source" as const,
       })),
     };
   });

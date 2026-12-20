@@ -1,4 +1,5 @@
 "use client";
+import { controlFetch } from "@/lib/control-fetch";
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { generateQrSvg } from "@/lib/qr-code";
@@ -467,7 +468,7 @@ export function RubricWorkWindow({
         }
       } else {
         // General conversational call with streaming SSE support
-        const res = await fetch("/api/jarvis/chat", {
+        const res = await controlFetch("/api/jarvis/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

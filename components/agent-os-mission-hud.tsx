@@ -206,10 +206,10 @@ export function AgentOsMissionHud({
 
   // Handler: Sync Obsidian Vault
   const handleSyncVault = async () => {
-    showToast("Syncing with Obsidian Vault...");
+    showToast("Checking vault status...");
     const res = await dispatchAction({ action: "sync_obsidian_vault" });
-    if (res?.ok) {
-      showToast("Obsidian Vault synced (142 notes indexed).");
+    if (res?.ok && typeof res.message === "string") {
+      showToast(res.message);
     }
   };
 
@@ -232,7 +232,7 @@ export function AgentOsMissionHud({
     setNewMemContent("");
     setShowAddMemModal(false);
     setIsAddingMem(false);
-    showToast("Saved to Obsidian Shared Vault!");
+    showToast("Memory note saved.");
   };
 
   // Handler: Send War Room Message

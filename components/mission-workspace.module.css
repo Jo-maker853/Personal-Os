@@ -1,0 +1,68 @@
+.mainColumn {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 22px;
+}
+
+.missionForm {
+  display: grid;
+  gap: 14px;
+}
+
+.missionForm label {
+  display: grid;
+  gap: 8px;
+}
+
+.missionForm input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.missionForm button {
+  justify-self: start;
+}
+
+.helper {
+  margin: 0;
+  font-size: 12px;
+}
+
+.missionCriterion {
+  overflow-wrap: anywhere;
+}
+
+.legacyNotice {
+  padding: 12px 16px;
+  border: 1px solid #9b7d4c;
+  border-radius: 9px;
+  background: #31291c;
+  color: #f3ddaf !important;
+}
+
+.monitorToolbar label {
+  flex: 1 1 210px;
+  min-width: 0;
+}
+
+.monitorToolbar input,
+.monitorToolbar select {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.monitorToolbar > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.monitorToolbar > div button {
+  margin-left: 0;
+}
+
+@media (max-width: 520px) {
+  .missionForm button { width: 100%; }
+}

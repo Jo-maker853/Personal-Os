@@ -177,3 +177,45 @@ test("taught task scheduling and execution log lifecycle", async () => {
   assert.equal(logs[0].durationMs, 142);
 });
 
+
+test("Re-teaching an existing routine merges instead of duplicating (P1.5 idempotency)", async () => {
+  const { initializeAgenticStore, createTaughtTask, listTaughtTasks, recordTaskRunLog } = await import(
+    "../lib/agentic-store"
+  );
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = initializeAgenticStore(new DatabaseSync(":memory:"));
+
+  const first = createTaughtTask(db, {
+    id: "tt_idem_1",
+    name: " Standup Prep ",
+    triggerPhrase: "Daily Standup",
+    description: "v1",
+    steps: [{ id: "s1", instruction: "Open tasks", tool: "list_tasks" }],
+  });
+  assert.equal(first.mergedExisting, undefined);
+
+  // Historical duplicate rows (pre-unique-index) merge on migration:
+  // drop the identity index to reproduce the legacy table state first.
+  db.exec("DROP INDEX IF EXISTS idx_taught_tasks_identity");
+  db.prepare(`INSERT INTO taught_tasks (id, name, trigger_phrase, description, steps, created_at, updated_at, run_count)
+    VALUES ('tt_idem_2', 'Standup Prep', 'daily standup', 'dupe', '[]', '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z', 3)`).run();
+  recordTaskRunLog(db, { id: "run_idem_1", taskId: "tt_idem_2", taskName: "Standup Prep", triggeredBy: "user", status: "completed", stepResults: [], executedAt: "2026-09-28T00:00:00.000Z" });
+
+  // Re-initialize to trigger the merge migration.
+  initializeAgenticStore(db);
+  const tasksAfterMerge = listTaughtTasks(db, 50).filter((t) => t.name.toLowerCase().trim() === "standup prep");
+  assert.equal(tasksAfterMerge.length, 1);
+  assert.equal(tasksAfterMerge[0].runCount >= 3, true);
+
+  const second = createTaughtTask(db, {
+    id: "tt_idem_3",
+    name: "standup prep",
+    triggerPhrase: "DAILY STANDUP",
+    description: "v2 procedure",
+    steps: [{ id: "s1", instruction: "Open tasks", tool: "list_tasks" }, { id: "s2", instruction: "Write update" }],
+  });
+  assert.equal(second.mergedExisting, true);
+  assert.equal(second.id, first.id);
+  assert.equal(second.steps.length, 2);
+  assert.equal(listTaughtTasks(db, 50).filter((t) => t.name.toLowerCase().trim() === "standup prep").length, 1);
+});

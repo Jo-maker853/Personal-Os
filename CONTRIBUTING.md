@@ -1,6 +1,6 @@
 # Contributing
 
-Control Center is a local-first Next.js application. Changes should preserve three invariants:
+Agentic OS is a local-first Next.js application. Changes should preserve three invariants:
 
 1. A fresh install contains no user, brand, source, account, credential, or preview data.
 2. Collector failures are explicit and never become false success, false freshness, or false zero.

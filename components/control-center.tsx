@@ -9,8 +9,10 @@ import {
   ArrowRight,
   ArrowUpRight,
   AtSign,
+  Binary,
   Bookmark,
   Bot,
+  BrainCircuit,
   Briefcase,
   Cable,
   Check,
@@ -94,6 +96,9 @@ import type { AudienceHistorySeries } from "@/lib/audience-charts";
 import { AI_PROVIDER_LABELS, DEFAULT_LOCAL_AI_URLS, isAiReady } from "@/lib/ai-providers";
 import { sortFeedStories, selectNewsletterTopics, newsletterSourceOptions } from "@/lib/feed-priority";
 import { sortIndustryItems, type IndustrySortOrder } from "@/lib/industry";
+import { defaultIndustryPreferences, normalizeIndustryPreferences, selectIndustryStories } from "@/lib/industry-preferences";
+import { IndustryControls } from "@/components/industry-controls";
+import { useLocalPreference } from "@/components/use-local-preference";
 import { completeTaskItems } from "@/lib/tasks";
 import {
   applyArchiveToPayload,
@@ -102,15 +107,16 @@ import {
 
 import { JarvisAssistant } from "@/components/jarvis-assistant";
 import { ComputerUseAgent } from "@/components/computer-use-agent";
+import { ReverseWorkbench } from "@/components/reverse-workbench";
 import { SystemConsole } from "@/components/system-console";
 import { CodexStudio } from "@/components/codex-studio";
 import { MissionControl } from "@/components/mission-control";
+import { DeepWorkPanel } from "@/components/deep-work-panel";
 import { MediaHub } from "@/components/media-hub";
-import { WorkWorkspace } from "@/components/work-workspace";
-import { RubricWorkWindow } from "@/components/rubric-work-window";
+import { MissionWorkspace } from "@/components/mission-workspace";
 import { ChangeDirectoryStudio } from "@/components/change-directory-studio";
-import { RemoteControl } from "@/components/remote-control";
-import { generateQrSvg } from "@/lib/qr-code";
+import { RemoteConnect } from "@/components/remote-connect";
+import { OperationsCenter } from "@/components/operations/operations-centre";
 import { safeRandomUUID } from "@/lib/uuid";
 import { copyToClipboard } from "@/lib/clipboard";
 
@@ -163,14 +169,17 @@ const emptySettings: PublicSettings = {
 };
 
 const nav: { id: Tab; label: string; icon: typeof Activity }[] = [
+  { id: "operations", label: "Operations Centre", icon: ShieldCheck },
   { id: "today", label: "Daily Brief", icon: LayoutDashboard },
   { id: "work", label: "Work", icon: Briefcase },
+  { id: "deepwork", label: "Deep Work", icon: BrainCircuit },
   { id: "jarvis", label: "J.A.R.V.I.S.", icon: Bot },
   { id: "computer-use", label: "Computer Use", icon: MonitorPlay },
   { id: "codex", label: "Codex Studio", icon: Code2 },
   { id: "codex-diff", label: "Change D", icon: FolderGit2 },
   { id: "remote", label: "Remote Control", icon: Smartphone },
   { id: "missions", label: "Missions", icon: Compass },
+  { id: "reverse", label: "Reverse Lab", icon: Binary },
   { id: "media", label: "Media Hub", icon: Music2 },
   { id: "tasks", label: "Tasks", icon: ListTodo },
   { id: "industry", label: "Industry", icon: Radio },
@@ -330,18 +339,6 @@ function readLegacyList<T>(key: string): T[] {
 }
 
 const WORKSPACE_RECOVERY_KEY = "control-center-v3-workspace-recovery";
-const THEME_STORAGE_KEY = "control-center-theme";
-
-function toggleColorTheme() {
-  const root = document.documentElement;
-  const nextTheme = root.dataset.theme === "light" ? "dark" : "light";
-  root.dataset.theme = nextTheme;
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
-  } catch {
-    // The selected theme still applies for this session when storage is unavailable.
-  }
-}
 
 type WorkspaceRecovery = {
   id: string;
@@ -710,204 +707,25 @@ function DailyBriefPanel({
 }
 
 function MobileConnectPanel({ goTo }: { goTo: (tab: Tab) => void }) {
-  const [localIp, setLocalIp] = useState("192.168.0.36");
-  const [port, setPort] = useState("3000");
-  const [copied, setCopied] = useState(false);
-  const [connectMode, setConnectMode] = useState<"desktop" | "remote">("desktop");
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setPort(window.location.port || "3000");
-      if (window.location.hostname && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
-        setLocalIp(window.location.hostname);
-      }
-    }
-    // Retrieve true Wi-Fi LAN IP dynamically from backend
-    fetch("/api/system")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data?.lanIp) {
-          setLocalIp(data.lanIp);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const wholeDesktopUrl = `http://${localIp}:${port}/`;
-  const remoteUrl = `http://${localIp}:${port}/remote`;
-  const activeUrl = connectMode === "desktop" ? wholeDesktopUrl : remoteUrl;
-  const qrSvg = useMemo(() => generateQrSvg(activeUrl, 5), [activeUrl]);
-
-  const copyUrl = async () => {
-    await copyToClipboard(activeUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
     <Panel className="remote-mobile-panel reveal delay-2" style={{ gridColumn: "1 / -1", background: "linear-gradient(135deg, rgba(14, 18, 32, 0.98) 0%, rgba(22, 16, 30, 0.98) 100%)", border: "1px solid rgba(56, 189, 248, 0.3)", borderRadius: "14px", padding: "22px" }}>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "24px", alignItems: "center" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-            <div style={{ width: "40px", height: "40px", borderRadius: "10px", background: "linear-gradient(135deg, #38bdf8 0%, #ef4444 100%)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-              <Smartphone size={22} color="#ffffff" />
-            </div>
-            <div>
-              <div style={{ fontSize: "16.5px", fontWeight: 700, color: "#ffffff", letterSpacing: "-0.01em" }}>
-                Agentic OS Mobile Connect
-              </div>
-              <div style={{ fontSize: "12.5px", color: "rgba(255,255,255,0.65)" }}>
-                {connectMode === "desktop"
-                  ? "Scan the QR code with your phone camera to open the complete Desktop Agentic OS on mobile"
-                  : "Scan the QR code to open the wireless touchpad & remote controller on mobile"}
-              </div>
-            </div>
-          </div>
-
-          {/* Connect Mode Selector Tabs */}
-          <div style={{ display: "flex", gap: "8px", background: "rgba(0,0,0,0.35)", padding: "4px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.08)", width: "fit-content" }}>
-            <button
-              type="button"
-              onClick={() => setConnectMode("desktop")}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "6px 14px",
-                borderRadius: "7px",
-                border: "none",
-                background: connectMode === "desktop" ? "linear-gradient(135deg, #38bdf8 0%, #2563eb 100%)" : "transparent",
-                color: "#ffffff",
-                fontSize: "12px",
-                fontWeight: connectMode === "desktop" ? 700 : 500,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <LayoutDashboard size={14} />
-              <span>Whole Desktop OS (Full System)</span>
-              <span style={{ fontSize: "10px", background: "rgba(255,255,255,0.2)", padding: "1px 6px", borderRadius: "4px" }}>Recommended</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setConnectMode("remote")}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "6px 14px",
-                borderRadius: "7px",
-                border: "none",
-                background: connectMode === "remote" ? "linear-gradient(135deg, #ef4444 0%, #dc2626 100%)" : "transparent",
-                color: "#ffffff",
-                fontSize: "12px",
-                fontWeight: connectMode === "remote" ? 700 : 500,
-                cursor: "pointer",
-                transition: "all 0.15s ease",
-              }}
-            >
-              <Smartphone size={14} />
-              <span>Touch Remote Only</span>
-            </button>
-          </div>
-
-          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "#38bdf8", background: "rgba(56,189,248,0.1)", padding: "4px 10px", borderRadius: "20px", border: "1px solid rgba(56,189,248,0.2)" }}>
-              <CheckCircle2 size={12} />
-              <span>Full Daily Brief &amp; Agenda</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "#ef4444", background: "rgba(239,68,68,0.1)", padding: "4px 10px", borderRadius: "20px", border: "1px solid rgba(239,68,68,0.2)" }}>
-              <CheckCircle2 size={12} />
-              <span>Work &amp; Content OS</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "#a855f7", background: "rgba(168,85,247,0.1)", padding: "4px 10px", borderRadius: "20px", border: "1px solid rgba(168,85,247,0.2)" }}>
-              <CheckCircle2 size={12} />
-              <span>J.A.R.V.I.S. Mobile Voice</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "#10b981", background: "rgba(16,185,129,0.1)", padding: "4px 10px", borderRadius: "20px", border: "1px solid rgba(16,185,129,0.2)" }}>
-              <CheckCircle2 size={12} />
-              <span>Autonomous Computer Use</span>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
-            <div style={{ background: "rgba(0,0,0,0.5)", border: "1px solid rgba(56,189,248,0.3)", borderRadius: "8px", padding: "8px 14px", color: "#38bdf8", fontFamily: "monospace", fontSize: "12.5px", minWidth: "260px" }}>
-              {activeUrl}
-            </div>
-            <button
-              type="button"
-              onClick={copyUrl}
-              className="button"
-              style={{ padding: "8px 14px", fontSize: "12px", display: "flex", alignItems: "center", gap: "6px" }}
-            >
-              {copied ? <Check size={14} color="#10b981" /> : <Copy size={14} />}
-              <span>{copied ? "Copied!" : "Copy URL"}</span>
-            </button>
-            <a
-              href={activeUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="button button-primary"
-              style={{ padding: "8px 14px", fontSize: "12px", display: "flex", alignItems: "center", gap: "6px", textDecoration: "none" }}
-            >
-              <span>Open Link</span>
-              <ArrowUpRight size={14} />
-            </a>
-            {connectMode === "desktop" ? (
-              <button
-                type="button"
-                onClick={() => goTo("remote")}
-                className="button"
-                style={{ padding: "8px 14px", fontSize: "12px", display: "flex", alignItems: "center", gap: "6px" }}
-              >
-                <span>View Remote Controller</span>
-                <ArrowRight size={14} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => goTo("today")}
-                className="button"
-                style={{ padding: "8px 14px", fontSize: "12px", display: "flex", alignItems: "center", gap: "6px" }}
-              >
-                <span>View Daily Brief</span>
-                <ArrowRight size={14} />
-              </button>
-            )}
-          </div>
+      <div style={{ display: "flex", alignItems: "flex-start", gap: "16px", flexWrap: "wrap" }}>
+        <div style={{ width: "40px", height: "40px", borderRadius: "10px", background: "linear-gradient(135deg, #38bdf8 0%, #ef4444 100%)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <Smartphone size={22} color="#ffffff" />
         </div>
-
-        {/* Certified High-Contrast Live Scannable SVG QR Code */}
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
-          <div
-            style={{
-              width: "165px",
-              height: "165px",
-              background: "#ffffff",
-              padding: "10px",
-              borderRadius: "14px",
-              boxShadow: "0 10px 30px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.2)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-            suppressHydrationWarning
-            dangerouslySetInnerHTML={{ __html: qrSvg }}
-          />
-          <div style={{ textAlign: "center" }}>
-            <span style={{ fontSize: "11px", color: "#38bdf8", fontWeight: 700, display: "block" }}>
-              Scan with Phone Camera
-            </span>
-            <span style={{ fontSize: "9.5px", color: "rgba(255,255,255,0.5)" }}>
-              {connectMode === "desktop" ? "Opens Full Desktop OS" : "Opens Touch Controller"}
-            </span>
-          </div>
+        <div style={{ flex: "1 1 260px" }}>
+          <h3 style={{ margin: 0, fontSize: "16.5px", color: "#ffffff" }}>Connect a phone</h3>
+          <p style={{ margin: "8px 0 16px", color: "rgba(255,255,255,0.7)", fontSize: "13px", lineHeight: 1.5 }}>
+            Pair a controller in Remote Control and check its connection status before sharing a link. A LAN address alone does not enable access when this server listens only on the host.
+          </p>
+          <button type="button" onClick={() => goTo("remote")} className="button button-primary" style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+            Open Remote Control <ArrowRight size={15} />
+          </button>
         </div>
       </div>
     </Panel>
   );
 }
-
 function newsletterSetupReady(settings: PublicSettings) {
   return settings.newsletters.connected && isAiReady(settings.ai);
 }
@@ -1128,9 +946,11 @@ function TodayView({
 
 function IndustryView({
   saveStory,
+  topics,
   openSettings,
 }: {
   saveStory: (story: LiveStory) => void;
+  topics: string[];
   openSettings: () => void;
 }) {
   const { data, loading, error, refresh, mutate } = useLiveData<LiveFeedResponse>(
@@ -1152,14 +972,13 @@ function IndustryView({
       : view === "history"
         ? data?.historyItems || []
         : data?.items || [];
-  const items = sortIndustryItems(
-    sourceItems.filter((item) =>
-      `${item.title} ${item.summary} ${item.source}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-    ),
-    sortOrder,
-  );
+  const [preferences, setPreferences] = useLocalPreference("industry-reading-v1", defaultIndustryPreferences, normalizeIndustryPreferences);
+  const selected = selectIndustryStories(sourceItems, preferences, query);
+  const ranked = new Map(selected.map(entry => [entry.item.id, entry]));
+  const items = sortOrder === "important"
+    ? [...selected].sort((a, b) => b.relevance - a.relevance || Date.parse(b.item.publishedAt) - Date.parse(a.item.publishedAt)).map(entry => entry.item)
+    : sortIndustryItems(selected.map(entry => entry.item), sortOrder);
+  const publishers = [...new Set(sourceItems.map(item => item.source))].sort();
   const kindLabel = (item: LiveStory) =>
     item.kind === "sitemap"
       ? "New sitemap page"
@@ -1191,17 +1010,6 @@ function IndustryView({
     }
   };
 
-  const LAB_FILTERS = [
-    "OpenAI",
-    "Anthropic",
-    "Google DeepMind",
-    "AI agents",
-    "LLM",
-    "computer use",
-  ];
-  const activeLab = LAB_FILTERS.find(
-    (lab) => query.toLowerCase() === lab.toLowerCase(),
-  );
   return (
     <div className="view">
       <PageHeading
@@ -1279,26 +1087,7 @@ function IndustryView({
               </label>
             </div>
           </div>
-          <div className="lab-chip-row reveal delay-1" role="group" aria-label="Quick topic filters">
-            <span className="lab-chip-label">
-              <Sparkles size={12} /> Lab wire:
-            </span>
-            {LAB_FILTERS.map((lab) => (
-              <button
-                key={lab}
-                className={`lab-chip ${activeLab === lab ? "lab-chip-active" : ""}`}
-                onClick={() => setQuery(activeLab === lab ? "" : lab)}
-                title={`Filter the wire for "${lab}"`}
-              >
-                {lab}
-              </button>
-            ))}
-            {query && !activeLab && (
-              <button className="lab-chip lab-chip-clear" onClick={() => setQuery("")}>
-                Clear filter <X size={11} />
-              </button>
-            )}
-          </div>
+          <IndustryControls value={preferences} onChange={setPreferences} topics={topics} sources={publishers} count={items.length} total={sourceItems.length} checkedAt={data.checkedAt} onConfigure={openSettings} />
           <div className="industry-curation-strip reveal delay-1">
             <div>
               <Sparkles size={17} />
@@ -1351,7 +1140,7 @@ function IndustryView({
               ...(archive.error ? [archive.error] : []),
             ]}
           />
-          <div className="story-stack reveal delay-2">
+          <div className={`story-stack reveal delay-2 industry-density-${preferences.density}`}>
             {items.map((item, index) => (
               <article className="story-card" key={item.id}>
                 <div className="story-index">
@@ -1360,6 +1149,7 @@ function IndustryView({
                 <div className="story-body">
                   <div className="story-meta">
                     <span>{item.source}</span>
+                    {ranked.get(item.id)?.matches.length ? <span className="interest-match">Matches: {ranked.get(item.id)?.matches.join(", ")}</span> : null}
                     <i />
                     <span>{formatDate(item.publishedAt)}</span>
                     <Label
@@ -1379,13 +1169,8 @@ function IndustryView({
                       <Label tone="watch">Archived</Label>
                     )}
                   </div>
-                  <h2
-                    className="story-title-clickable"
-                    onClick={() => void openStoryBrief(item)}
-                    title="Open the intelligence brief for this story"
-                  >
-                    {item.title}
-                  </h2>
+                  <h2><button className="story-title-button" onClick={() => void openStoryBrief(item)} title="Open the intelligence brief for this story">{item.title}</button></h2>
+                  <small>{item.curationMode && item.curationMode !== "local" ? "Generated summary · verify against source" : "Source excerpt / locally selected summary"} · Article type not classified</small>
                   <p>
                     {item.summary ||
                       "Open the original source for the full update."}
@@ -3838,6 +3623,8 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
   useEffect(() => {
     try {
       if (window.localStorage.getItem("control-center-sidebar-collapsed") === "true") {
+        // Sidebar preference is a browser-only external store.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setSidebarCollapsed(true);
       }
     } catch {}
@@ -3851,6 +3638,7 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
       else if (pathname === "/remote") setActiveTab("remote");
       else if (pathname === "/codex-diff") setActiveTab("codex-diff");
       else if (pathname === "/missions") setActiveTab("missions");
+      else if (pathname === "/reverse") setActiveTab("reverse");
       else if (pathname === "/media") setActiveTab("media");
       else {
         const param = new URLSearchParams(window.location.search).get("tab") as Tab | null;
@@ -4109,6 +3897,8 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
       window.history.replaceState({}, "", "/codex-diff");
     } else if (tab === "missions") {
       window.history.replaceState({}, "", "/missions");
+    } else if (tab === "reverse") {
+      window.history.replaceState({}, "", "/reverse");
     } else if (tab === "media") {
       window.history.replaceState({}, "", "/media");
     } else {
@@ -4118,7 +3908,7 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
       window.history.replaceState(
         {},
         "",
-        ["/jarvis", "/computer-use", "/codex", "/missions", "/media", "/work", "/remote", "/codex-diff"].includes(url.pathname)
+        ["/jarvis", "/computer-use", "/codex", "/missions", "/reverse", "/media", "/work", "/remote", "/codex-diff"].includes(url.pathname)
           ? `/?tab=${tab}`
           : url,
       );
@@ -4205,44 +3995,18 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
       {
         id: "cu-hn",
         category: "Computer Use Missions",
-        title: "🚀 Hacker News AI Pulse Mission",
-        subtitle: "Scrape top AI stories and build executive brief",
+        title: "Set up a public-source research mission",
+        subtitle: "Choose a source URL and an observable outcome",
         icon: Sparkles,
-        action: async () => {
-          goTo("computer-use");
-          try {
-            await fetch("/api/computer-use/missions", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                goal: "Extract top 5 AI and LLM stories on Hacker News, gather submission points and comments, and compile an executive summary",
-                mode: "away",
-                userAway: true,
-              }),
-            });
-          } catch {}
-        },
+        action: () => goTo("computer-use"),
       },
       {
         id: "cu-gh",
         category: "Computer Use Missions",
-        title: "⚡ GitHub Trending Audit Mission",
-        subtitle: "Audit trending repositories for autonomous computer use",
+        title: "Review research checkpoints",
+        subtitle: "Inspect evidence and resume a paused mission",
         icon: Sparkles,
-        action: async () => {
-          goTo("computer-use");
-          try {
-            await fetch("/api/computer-use/missions", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                goal: "Audit GitHub Trending repositories for agentic frameworks, computer-use tooling, and star velocity",
-                mode: "away",
-                userAway: true,
-              }),
-            });
-          } catch {}
-        },
+        action: () => goTo("computer-use"),
       },
       {
         id: "cu-teach",
@@ -4294,12 +4058,7 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
 
   if (activeTab === "work") {
     return (
-      <RubricWorkWindow
-        settings={settings}
-        isStandalone={false}
-        onSwitchToDailyBrief={() => goTo("today")}
-        onNavigateTab={(targetTab) => goTo(targetTab as Tab)}
-      />
+      <MissionWorkspace />
     );
   }
 
@@ -4624,18 +4383,10 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
           </div>
         </nav>
 
-        {/* Slide Bar Footer: Theme & Settings Controls */}
+        {/* Slide Bar Footer: Settings Control. Theme toggle removed until a
+            tokenized light theme actually exists — dark is the canonical theme. */}
         <div className="slide-bar-footer">
           <div className="slide-bar-footer-controls">
-            <button
-              className="slide-bar-footer-btn"
-              onClick={toggleColorTheme}
-              title="Toggle Light / Dark Theme"
-            >
-              <Sun className="theme-icon-light" size={15} />
-              <Moon className="theme-icon-dark" size={15} />
-              <span className="footer-btn-label">Theme</span>
-            </button>
             <button
               className={classNames(
                 "slide-bar-footer-btn",
@@ -4709,16 +4460,6 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
             >
               <i className={configuredCount === 4 ? "ready" : ""} />
               <span>{configuredCount}/4 Live</span>
-            </button>
-
-            <button
-              className="icon-button theme-toggle"
-              onClick={toggleColorTheme}
-              aria-label="Toggle color theme"
-              title="Toggle color theme"
-            >
-              <Sun className="theme-icon-light" size={15} aria-hidden="true" />
-              <Moon className="theme-icon-dark" size={15} aria-hidden="true" />
             </button>
 
             <button
@@ -4846,7 +4587,7 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
             title="Open all tabs"
           >
             <Menu size={13} />
-            <span>All Tabs ☰</span>
+            <span>All Tabs</span>
           </button>
         </div>
 
@@ -4858,6 +4599,9 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
             </div>
           )}
           <TabErrorBoundary tabName={current || "Section"}>
+            {(activeTab === "operations" || activeTab === "command" || activeTab === "memory" || activeTab === "automations" || activeTab === "evidence") && (
+              <OperationsCenter initialTab={activeTab === "operations" ? "today" : activeTab} />
+            )}{" "}
             {activeTab === "today" && (
             <TodayView
               settings={settings}
@@ -4869,6 +4613,7 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
           )}{" "}
           {activeTab === "industry" && (
             <IndustryView
+              topics={settings.industry.keywords}
               saveStory={(story) =>
                 addReminder(story.title, story.summary, story.url)
               }
@@ -4927,9 +4672,11 @@ export function ControlCenter({ initialTab }: { initialTab?: Tab } = {}) {
             <ComputerUseAgent settings={settings} goTo={goTo} />
           )}{" "}
           {activeTab === "codex-diff" && <ChangeDirectoryStudio />}{" "}
-          {activeTab === "remote" && <RemoteControl />}{" "}
+          {activeTab === "remote" && <RemoteConnect />}{" "}
           {activeTab === "codex" && <CodexStudio />}{" "}
           {activeTab === "missions" && <MissionControl />}{" "}
+          {activeTab === "reverse" && <ReverseWorkbench />}{" "}
+          {activeTab === "deepwork" && <DeepWorkPanel />}{" "}
           {activeTab === "media" && <MediaHub />}{" "}
           {activeTab === "system" && <SystemConsole />}{" "}
           {activeTab === "settings" && (

@@ -118,6 +118,9 @@ export class MetaWhatsAppAdapter implements WhatsAppAdapter {
       } else if (msgType === "button" && msg.button && typeof msg.button === "object") {
         const btnObj = msg.button as Record<string, unknown>;
         text = String(btnObj.text || btnObj.payload || "").trim();
+      } else if (msgType === "image" && msg.image && typeof msg.image === "object") {
+        const imgObj = msg.image as Record<string, unknown>;
+        text = String(imgObj.caption || "Receipt image attachment").trim();
       }
 
       if (!text) return null;

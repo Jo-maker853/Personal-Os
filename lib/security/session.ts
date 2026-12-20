@@ -244,6 +244,12 @@ export function getActiveSessionCount(): number {
   return activeSessions.size;
 }
 
+/** Recheck the issuing controller at the point of use, including role changes. */
+export function isControllerSessionActive(sessionId: string, now = Date.now()): boolean {
+  const session = activeSessions.get(sessionId);
+  return Boolean(session && session.expiresAt > now && hasMinimumRole(session.role, "computer-control"));
+}
+
 /**
  * Extracts session cookie or bearer token from standard Request or Headers.
  */

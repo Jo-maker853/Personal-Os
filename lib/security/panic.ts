@@ -24,9 +24,9 @@ export interface LockdownResult {
   initiatedBy: string;
 }
 
-// System-wide lockdown state
-let isLockedDown = false;
-let lockdownMetadata: LockdownResult | null = null;
+// Lockdown state lives in ./lockdown-state so control-session.ts can gate on
+// it without creating an import cycle with this module.
+import { getLockdownMetadata as getLockdownState, isSystemLockedDown as isLockedDownState, setLockdownState } from "./lockdown-state";
 
 // Reverse relay socket registry
 const relayConnections = new Set<{ close: () => void; id?: string }>();
@@ -40,11 +40,11 @@ export function unregisterRelayConnection(conn: { close: () => void; id?: string
 }
 
 export function isSystemLockedDown(): boolean {
-  return isLockedDown;
+  return isLockedDownState();
 }
 
 export function getLockdownMetadata(): LockdownResult | null {
-  return lockdownMetadata;
+  return getLockdownState();
 }
 
 /**
@@ -55,11 +55,11 @@ export async function triggerGlobalLockdown(
   reason: string,
   initiatedBy: string = "system"
 ): Promise<LockdownResult> {
-  isLockedDown = true;
   const now = Date.now();
 
   // 1. Invalidate all sessions globally
   invalidateAllSessions();
+  revokeAllControlGrants();
 
   // 2. Kill all active child processes
   const terminated = terminateAllSubprocesses();
@@ -72,7 +72,7 @@ export async function triggerGlobalLockdown(
   }
   relayConnections.clear();
 
-  lockdownMetadata = {
+  const metadata: LockdownResult = {
     lockedDown: true,
     timestamp: now,
     terminatedProcesses: terminated,
@@ -80,6 +80,7 @@ export async function triggerGlobalLockdown(
     reason,
     initiatedBy,
   };
+  setLockdownState(true, metadata);
 
   // 4. Record tamper-evident emergency audit event
   await logAuditEvent({
@@ -91,15 +92,14 @@ export async function triggerGlobalLockdown(
     executionResult: `SUCCESS: Terminated ${terminated} processes.`,
   });
 
-  return lockdownMetadata;
+  return metadata;
 }
 
 /**
  * Resets the panic lockdown following administrative authorization.
  */
 export async function resetGlobalLockdown(authorizedActor: string): Promise<boolean> {
-  isLockedDown = false;
-  lockdownMetadata = null;
+  setLockdownState(false, null);
 
   await logAuditEvent({
     deviceId: authorizedActor,
@@ -202,3 +202,4 @@ export function getRecentAuditLogs(limit = 50): AuditEvent[] {
 export function resetAuditLog(): void {
   auditLogChain.length = 0;
 }
+import { revokeAllControlGrants } from "./control-session";

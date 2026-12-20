@@ -42,6 +42,7 @@ export function initializeComputerSkillsStore(database: DatabaseSync): DatabaseS
       planned_subtasks TEXT NOT NULL,
       current_subtask_index INTEGER NOT NULL DEFAULT 0,
       total_subtasks INTEGER NOT NULL DEFAULT 0,
+      revision INTEGER NOT NULL DEFAULT 0,
       current_screen TEXT,
       active_action TEXT,
       debrief TEXT,
@@ -71,6 +72,12 @@ export function initializeComputerSkillsStore(database: DatabaseSync): DatabaseS
     CREATE INDEX IF NOT EXISTS idx_comp_logs_mission ON computer_use_logs(mission_id);
     CREATE INDEX IF NOT EXISTS idx_comp_logs_executed ON computer_use_logs(executed_at DESC);
   `);
+
+  // Existing installations predate checkpoint revisions.
+  const missionColumns = database.prepare("PRAGMA table_info(computer_use_missions)").all() as Array<{ name: string }>;
+  if (!missionColumns.some((column) => column.name === "revision")) {
+    database.exec("ALTER TABLE computer_use_missions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
+  }
 
   // Seed default core computer skills if table is empty
   try {
@@ -371,6 +378,7 @@ function parseMissionRow(row: Record<string, unknown>): AutonomousMission {
     plannedSubtasks,
     currentSubtaskIndex: Number(row.current_subtask_index) || 0,
     totalSubtasks: Number(row.total_subtasks) || 0,
+    revision: Number(row.revision) || 0,
     currentScreen,
     activeAction,
     debrief,
@@ -384,7 +392,7 @@ function parseMissionRow(row: Record<string, unknown>): AutonomousMission {
 
 export function createAutonomousMission(
   database: DatabaseSync,
-  mission: Omit<AutonomousMission, "id" | "createdAt" | "updatedAt"> & { id?: string },
+  mission: Omit<AutonomousMission, "id" | "revision" | "createdAt" | "updatedAt"> & { id?: string },
 ): AutonomousMission {
   const now = new Date().toISOString();
   const id = mission.id || `mission_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
@@ -392,8 +400,8 @@ export function createAutonomousMission(
   const stmt = database.prepare(`
     INSERT INTO computer_use_missions (
       id, goal, status, mode, user_away, planned_subtasks, current_subtask_index, total_subtasks,
-      current_screen, active_action, debrief, error, duration_ms, created_at, updated_at, completed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      revision, current_screen, active_action, debrief, error, duration_ms, created_at, updated_at, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   stmt.run(
@@ -405,6 +413,7 @@ export function createAutonomousMission(
     JSON.stringify(mission.plannedSubtasks || []),
     mission.currentSubtaskIndex || 0,
     mission.totalSubtasks || (mission.plannedSubtasks?.length || 0),
+    0,
     mission.currentScreen ? JSON.stringify(mission.currentScreen) : null,
     mission.activeAction ? JSON.stringify(mission.activeAction) : null,
     mission.debrief ? JSON.stringify(mission.debrief) : null,
@@ -418,6 +427,7 @@ export function createAutonomousMission(
   return {
     ...mission,
     id,
+    revision: 0,
     createdAt: now,
     updatedAt: now,
   };
@@ -465,9 +475,11 @@ export function updateAutonomousMission(
       | "completedAt"
     >
   >,
+  expectedRevision?: number,
 ): AutonomousMission | null {
   const existing = getAutonomousMission(database, id);
   if (!existing) return null;
+  if (expectedRevision !== undefined && existing.revision !== expectedRevision) return null;
 
   const now = new Date().toISOString();
   const nextStatus = updates.status ?? existing.status;
@@ -483,11 +495,11 @@ export function updateAutonomousMission(
   const stmt = database.prepare(`
     UPDATE computer_use_missions
     SET status = ?, planned_subtasks = ?, current_subtask_index = ?, current_screen = ?,
-        active_action = ?, debrief = ?, error = ?, duration_ms = ?, updated_at = ?, completed_at = ?
-    WHERE id = ?
+        active_action = ?, debrief = ?, error = ?, duration_ms = ?, updated_at = ?, completed_at = ?, revision = revision + 1
+    WHERE id = ? AND revision = ?
   `);
 
-  stmt.run(
+  const result = stmt.run(
     nextStatus,
     nextSubtasks,
     nextSubtaskIndex,
@@ -499,9 +511,9 @@ export function updateAutonomousMission(
     now,
     nextCompletedAt,
     id,
+    existing.revision,
   );
-
-  return getAutonomousMission(database, id);
+  return result.changes === 1 ? getAutonomousMission(database, id) : null;
 }
 
 // ================= Computer Use Logs =================

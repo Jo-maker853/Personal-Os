@@ -93,6 +93,9 @@ export interface ContentTodayTask {
   title: string;
   status: "open" | "done";
   created_at: string;
+  priority?: "low" | "normal" | "high";
+  /** Optional due date as a calendar day (YYYY-MM-DD). */
+  due?: string;
 }
 
 export interface ContentMail {
@@ -1014,17 +1017,40 @@ export function toggleTask(id: string): ContentTodayTask | null {
   return tsk;
 }
 
-export function addTask(title: string): ContentTodayTask {
+export function addTask(
+  title: string,
+  options?: { priority?: ContentTodayTask["priority"]; due?: string }
+): ContentTodayTask {
   const state = readContentOsState();
   const newTask: ContentTodayTask = {
     id: `tsk_${crypto.randomBytes(3).toString("hex")}`,
     title: title.trim(),
     status: "open",
     created_at: new Date().toISOString(),
+    ...(options?.priority && options.priority !== "normal" ? { priority: options.priority } : {}),
+    ...(options?.due ? { due: options.due } : {}),
   };
   state.tasks.unshift(newTask);
   writeContentOsState(state);
   return newTask;
+}
+
+export function updateTask(
+  id: string,
+  patch: { title?: string; priority?: ContentTodayTask["priority"]; due?: string | null }
+): ContentTodayTask | null {
+  const state = readContentOsState();
+  const task = state.tasks.find((t) => t.id === id);
+  if (!task) return null;
+  if (typeof patch.title === "string" && patch.title.trim()) task.title = patch.title.trim().slice(0, 240);
+  if (patch.priority && ["low", "normal", "high"].includes(patch.priority)) {
+    if (patch.priority === "normal") delete task.priority;
+    else task.priority = patch.priority;
+  }
+  if (patch.due === null) delete task.due;
+  else if (typeof patch.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(patch.due)) task.due = patch.due;
+  writeContentOsState(state);
+  return task;
 }
 
 export function deleteTask(id: string): boolean {

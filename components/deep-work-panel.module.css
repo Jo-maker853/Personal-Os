@@ -1,0 +1,176 @@
+/* Deep Work panel — isolated styles; workspace global classes carry the shell. */
+
+.dwLayout {
+  display: grid;
+  grid-template-columns: minmax(300px, 380px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.dwList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dwMissionCard {
+  text-align: left;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.09));
+  background: var(--surface-raised, rgba(255, 255, 255, 0.03));
+  border-radius: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: inherit;
+  width: 100%;
+}
+
+.dwMissionCard[data-active="true"] {
+  border-color: var(--accent, #6ea8fe);
+}
+
+.dwMissionTitle {
+  font-weight: 600;
+  font-size: 0.92rem;
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.dwMeta {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
+
+.dwChip {
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid currentColor;
+}
+
+.dwChipRunning { color: var(--accent, #6ea8fe); }
+.dwChipCompleted { color: var(--success, #4ade80); }
+.dwChipFailed, .dwChipAwaitingInput { color: var(--danger, #f87171); }
+.dwChipPaused { color: var(--warning, #fbbf24); }
+.dwChipQueued, .dwChipPlanning, .dwChipCancelled { opacity: 0.75; }
+
+.dwStages {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.dwStage {
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.09));
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.dwStageHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dwStageDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+  transform: translateY(1px);
+}
+
+.dwStageDotPending { background: var(--text-faint, #888); }
+.dwStageDotRunning { background: var(--accent, #6ea8fe); animation: dwPulse 1.4s ease-in-out infinite; }
+.dwStageDotCompleted { background: var(--success, #4ade80); }
+.dwStageDotFailed { background: var(--danger, #f87171); }
+
+@keyframes dwPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.dwAgent {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
+
+.dwArtifact {
+  font-size: 0.75rem;
+  margin-top: 6px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.dwFeed {
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.09));
+  border-radius: 12px;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dwFeedLine {
+  overflow-wrap: anywhere;
+  opacity: 0.85;
+}
+
+.dwFeedTime {
+  opacity: 0.45;
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dwLaunch textarea {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+}
+
+.dwControls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.dwSpin {
+  animation: dwSpin 1s linear infinite;
+}
+
+@keyframes dwSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 900px) {
+  .dwLayout { grid-template-columns: 1fr; }
+}
+.dwDialog {
+  width: min(1120px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  border: 1px solid #334155;
+  border-radius: 18px;
+  padding: 20px;
+  color: #e2e8f0;
+  background: #101624;
+}
+.dwDialog::backdrop { background: #020617cc; }
+.dwDialogHead, .dwOptions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.dwDialogHead { justify-content: space-between; }
+.dwOptions label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dwOptions select { color: #e2e8f0; background: #1e293b; border: 1px solid #475569; border-radius: 6px; padding: 8px; }

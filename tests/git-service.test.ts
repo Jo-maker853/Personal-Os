@@ -42,7 +42,10 @@ test("getGitFiles lists files from repository", () => {
 test("getGitFileContent safely reads package.json", () => {
   const result = getGitFileContent("package.json");
   assert.ok(!result.error, "Should not error on valid file");
-  assert.ok(result.content.includes("self-hosted-control-center"), "Content must match");
+  assert.ok(
+    result.content.includes("agentic-os") || result.content.includes("self-hosted-control-center"),
+    "Content must match",
+  );
 });
 
 test("getGitFileContent blocks directory traversal", () => {

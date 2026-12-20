@@ -1,3 +1,4 @@
+import { withControlRequest } from "@/lib/security/control-session";
 import { getDatabase } from "@/lib/server/database";
 import {
   getActiveAutonomousMission,
@@ -37,7 +38,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     const body = await request.json();
     const action = String(body.action || "autonomous_prompt").trim();
@@ -84,6 +85,32 @@ export async function POST(request: Request) {
       const { takeScreenScreenshot } = await import("@/lib/server/system-bridge");
       const screenshot = await takeScreenScreenshot();
       return Response.json({ ok: true, action: "take_screenshot", screenshot, message: "Desktop screenshot captured." });
+    }
+
+    if (action === "exec_py" || action === "code_execution") {
+      const { executeInSandbox } = await import("@/lib/server/computer-use-sandbox");
+      const code = String(body.code || prompt || "").trim();
+      const result = await executeInSandbox({
+        code,
+        sessionId: body.sessionId,
+        language: body.language,
+        timeoutMs: body.timeoutMs,
+      }, inputMode);
+      return Response.json({ ok: result.success, action: "exec_py", result, message: "Sandbox automation script executed." });
+    }
+
+    if (action === "computer_call" || action === "computer_tool") {
+      const { executeComputerCall } = await import("@/lib/server/computer-use-sandbox");
+      const actions = Array.isArray(body.actions) ? body.actions : [];
+      const callId = String(body.call_id || `call_${Date.now()}`);
+      const result = await executeComputerCall({ call_id: callId, actions }, inputMode, body.sessionId);
+      return Response.json({ ok: true, action: "computer_call", result, message: "Computer actions executed." });
+    }
+
+    if (action === "manage_window") {
+      const { executeWindowControl } = await import("@/lib/server/computer-use-sandbox");
+      const result = await executeWindowControl(body.windowAction || "list", body.title, body.side);
+      return Response.json({ ok: true, action: "manage_window", result });
     }
 
     if (action === "system_audit") {
@@ -202,13 +229,17 @@ export async function POST(request: Request) {
     }
 
     // Default: Dispatch as an Autonomous Computer Use Mission
+    if (typeof body.expectedOutcome !== "string" || body.expectedOutcome.trim().length < 3) {
+      return Response.json({ error: "Research missions require a public HTTPS URL and literal expectedOutcome text. Use the mission workspace to set both." }, { status: 400 });
+    }
     const { startAutonomousMission } = await import("@/lib/server/mission-orchestrator");
     const database = getDatabase();
     const mission = await startAutonomousMission(database, {
       goal: prompt,
+      expectedOutcome: body.expectedOutcome.trim(),
       mode: "away",
       userAway: true,
-      inputMode: inputMode as any,
+      inputMode: "agent_owned",
     });
 
     return Response.json({
@@ -225,3 +256,8 @@ export async function POST(request: Request) {
   }
 }
 
+
+// The A.D.A.M. console is the owner's trusted channel (same trust level as the
+// Jarvis chat): exec_py / computer_call / manage_window run pre-approved, the
+// sandbox guardrails still apply, and emergency lockdown blocks everything.
+export const POST = withControlRequest(handlePost, "chat");

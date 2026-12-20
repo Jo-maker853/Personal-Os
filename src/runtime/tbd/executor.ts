@@ -33,6 +33,8 @@ export interface TargetEnvironmentAdapter {
   select(element: TargetGroundingCandidate, value: string): Promise<void>;
   waitForCondition(condition: string, timeoutMs: number): Promise<boolean>;
   captureState(): { url: string; domHtml: string; screenshotBuffer?: Buffer };
+  dragDrop?(element: TargetGroundingCandidate, endX: number, endY: number): Promise<void>;
+  fileUpload?(element: TargetGroundingCandidate, filePaths: string[]): Promise<void>;
 }
 
 export class ExecutionBlockedError extends Error {
@@ -61,6 +63,7 @@ export class SkillExecutor {
   private auditLogger: AuditLogger;
   private executionId: string;
   private state: ExecutionState = "IDLE";
+  private executionToken: string | null = null;
   private currentStepIndex: number = 0;
   private approvedStepIds: Set<string> = new Set();
   private stepRecords: StepExecutionRecord[] = [];
@@ -79,10 +82,15 @@ export class SkillExecutor {
     this.auditLogger = params.auditLogger;
     this.driftDetector = params.driftDetector || new DriftDetector();
     this.executionId = `exec_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    this.executionToken = `tok_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   }
 
   public getExecutionId(): string {
     return this.executionId;
+  }
+
+  public getExecutionToken(): string | null {
+    return this.executionToken;
   }
 
   public getState(): ExecutionState {
@@ -392,13 +400,14 @@ export class SkillExecutor {
 
   public revoke(actor: string = "operator"): void {
     this.skill.status = "TOMBSTONED";
+    this.executionToken = null; // Invalidate executable token immediately
     this.isCancelled = true;
     this.state = "REVOKED";
     this.auditLogger.append({
       eventType: "SKILL_REVOKED",
       actor,
       skillId: this.skill.skillId,
-      payload: { reason: "Operator invoked REVOKE command." },
+      payload: { reason: "Operator invoked REVOKE command. Executable token invalidated." },
     });
   }
 
@@ -445,7 +454,7 @@ export class SkillExecutor {
   // --------------------------------------------------------------------------
 
   private assertSkillActive(): void {
-    if (this.skill.status === "TOMBSTONED") {
+    if (this.skill.status === "TOMBSTONED" || !this.executionToken) {
       throw new ExecutionBlockedError("SKILL_REVOKED", `Skill ${this.skill.skillId} is TOMBSTONED and cannot be executed.`);
     }
   }
@@ -532,6 +541,21 @@ export class SkillExecutor {
         break;
       case "WAIT_CONDITION":
         await this.adapter.waitForCondition(String(resolvedValue ?? ""), node.guards.timeoutMs || 5000);
+        break;
+      case "DRAG_DROP":
+        if (!target) throw new Error(`DragDrop action requires resolved element target for step ${node.stepId}`);
+        if (this.adapter.dragDrop) {
+          const parts = String(resolvedValue || "0,0->0,0").split("->");
+          const endCoords = (parts[1] || parts[0]).split(",").map(Number);
+          await this.adapter.dragDrop(target, endCoords[0] || 0, endCoords[1] || 0);
+        }
+        break;
+      case "FILE_UPLOAD":
+        if (!target) throw new Error(`FileUpload action requires resolved element target for step ${node.stepId}`);
+        if (this.adapter.fileUpload) {
+          const files = Array.isArray(resolvedValue) ? resolvedValue.map(String) : [String(resolvedValue || "")];
+          await this.adapter.fileUpload(target, files);
+        }
         break;
       default:
         throw new Error(`Unsupported declarative action type: ${(node as ActionNode).actionType}`);

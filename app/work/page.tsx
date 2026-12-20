@@ -1,4 +1,4 @@
-import { RubricWorkWindow } from "@/components/rubric-work-window";
+import { MissionWorkspace } from "@/components/mission-workspace";
 
 export const metadata = {
   title: "Agentic OS · Command & Content Intelligence",
@@ -6,5 +6,5 @@ export const metadata = {
 };
 
 export default function WorkPage() {
-  return <RubricWorkWindow isStandalone={true} />;
+  return <MissionWorkspace />;
 }

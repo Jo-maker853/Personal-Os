@@ -163,6 +163,8 @@ export type ExecutiveDebrief = {
 export type AutonomousMission = {
   id: string;
   goal: string;
+  /** Changes on every checkpoint or control transition; rejects in-flight stale work. */
+  revision: number;
   status: MissionStatus;
   mode: MissionMode;
   userAway: boolean;
@@ -182,6 +184,7 @@ export type AutonomousMission = {
 export type ActionExecutionResult = {
   success: boolean;
   action: ComputerActionStep;
+  verification?: { verified: boolean; reason: string };
   screenState?: ScreenState;
   output?: unknown;
   cursorPosition?: { x: number; y: number };
@@ -250,3 +253,121 @@ export type ArtifactInfo = {
 export type ArtifactKind = "screenshots" | "pdf";
 
 export type DesktopWindow = { process: string; title: string };
+
+// ---------------------------------------------------------------------------
+// OpenAI Computer Use (CUA) / Astra Specification Types
+// ---------------------------------------------------------------------------
+
+export type CuaActionType =
+  | "click"
+  | "double_click"
+  | "triple_click"
+  | "middle_click"
+  | "right_click"
+  | "mouse_down"
+  | "mouse_up"
+  | "drag"
+  | "move"
+  | "scroll"
+  | "keypress"
+  | "type"
+  | "wait"
+  | "screenshot";
+
+export const CUA_ACTION_TYPES: CuaActionType[] = [
+  "click",
+  "double_click",
+  "triple_click",
+  "middle_click",
+  "right_click",
+  "mouse_down",
+  "mouse_up",
+  "drag",
+  "move",
+  "scroll",
+  "keypress",
+  "type",
+  "wait",
+  "screenshot",
+];
+
+export type CuaAction = {
+  type: CuaActionType;
+  button?: "left" | "right" | "middle";
+  x?: number;
+  y?: number;
+  startX?: number;
+  startY?: number;
+  endX?: number;
+  endY?: number;
+  text?: string;
+  keys?: string;
+  combo?: string;
+  dx?: number;
+  dy?: number;
+  delayMs?: number;
+};
+
+export type ComputerCall = {
+  type: "computer_call";
+  call_id: string;
+  actions: CuaAction[];
+  status: "pending" | "completed" | "failed";
+};
+
+export type ComputerScreenshotObservation = {
+  type: "computer_screenshot";
+  image_url: string; // "data:image/png;base64,..."
+  detail: "original" | "low" | "high";
+  width?: number;
+  height?: number;
+};
+
+export type ComputerCallOutput = {
+  type: "computer_call_output";
+  call_id: string;
+  output:
+    | ComputerScreenshotObservation
+    | {
+        success: boolean;
+        actionsExecuted: number;
+        screenshot?: ComputerScreenshotObservation;
+        message?: string;
+        logs?: string[];
+      };
+};
+
+export type CodeExecutionRequest = {
+  sessionId?: string;
+  code: string;
+  language?: "python" | "powershell" | "javascript";
+  timeoutMs?: number;
+};
+
+export type CodeExecutionResult = {
+  success: boolean;
+  sessionId: string;
+  stdout: string;
+  stderr: string;
+  logs: string[];
+  screenshotBase64?: string;
+  screenshotUrl?: string;
+  durationMs: number;
+  variables?: Record<string, string>;
+  error?: string;
+};
+
+export type WindowManagementAction =
+  | "focus"
+  | "minimize"
+  | "maximize"
+  | "restore"
+  | "close"
+  | "snap"
+  | "list";
+
+export type WindowManagementArgs = {
+  action: WindowManagementAction;
+  title?: string;
+  side?: "left" | "right" | "top" | "bottom";
+};

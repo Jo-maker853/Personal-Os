@@ -131,13 +131,34 @@ export interface RawVisualSnapshot {
   perceptualHash: string;
 }
 
+export interface RawScrollInteraction {
+  deltaX: number;
+  deltaY: number;
+}
+
+export interface RawDragDropInteraction {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  button?: "left" | "middle" | "right";
+}
+
+export interface RawFileDropInteraction {
+  filePaths: string[];
+}
+
 export interface RawDemonstrationEvent {
   eventId: string;
   timestamp: number;
   timeSinceLastEventMs: number; // For hesitation detection
+  isHesitation?: boolean;
   category: "INPUT" | "NAVIGATION" | "FORK" | "MODAL";
   mouse?: RawMouseInteraction;
   keyboard?: RawKeyboardInteraction;
+  scroll?: RawScrollInteraction;
+  dragDrop?: RawDragDropInteraction;
+  fileDrop?: RawFileDropInteraction;
   targetDom?: RawDomMetadata;
   visual?: RawVisualSnapshot;
   navigationUrl?: string;

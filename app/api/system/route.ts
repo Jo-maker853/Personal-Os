@@ -1,3 +1,4 @@
+import { withControlRequest, ControlSessionError } from "@/lib/security/control-session";
 import os from "os";
 import {
   getDeviceSnapshot,
@@ -19,9 +20,13 @@ import {
   realMouseMove,
   realMouseMoveRelative,
   realMouseClick,
+  realMouseDrag,
+  realMouseDown,
+  realMouseUp,
   realMouseScroll,
   realTypeText,
   realPressHotkey,
+  manageWindow,
   respectHumanPace,
   SystemBridgeError,
 } from "@/lib/server/system-bridge";
@@ -40,24 +45,9 @@ import { verifyAndConsumeTicket } from "@/lib/security/approval";
 import { runCatalogJob, getCatalogRoutine } from "@/lib/security/catalog";
 import { logAuditEvent, isSystemLockedDown } from "@/lib/security/panic";
 import { computeSha256 } from "@/lib/security/crypto";
+import { isLoopbackRequest } from "@/lib/security/request";
 
 export const runtime = "nodejs";
-
-function isLoopbackRequest(request: Request): boolean {
-  try {
-    const forwarded = request.headers.get("x-forwarded-for") || request.headers.get("x-real-ip");
-    if (forwarded) {
-      const firstIp = forwarded.split(",")[0].trim().toLowerCase();
-      if (firstIp !== "127.0.0.1" && firstIp !== "::1" && firstIp !== "localhost") {
-        return false;
-      }
-    }
-    const host = (request.headers.get("host") || "").split(":")[0].toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-  } catch {
-    return false;
-  }
-}
 
 function getLocalLanIp(): string {
   try {
@@ -88,6 +78,7 @@ function getLocalLanIp(): string {
 }
 
 function bridgeError(err: unknown): { status: number; body: Record<string, unknown> } {
+  if (err instanceof ControlSessionError) return { status: err.status, body: { ok: false, error: err.message, code: err.code } };
   if (err instanceof SystemBridgeError) {
     return {
       status: err.code === "INPUT_BUSY" ? 409 : 400,
@@ -178,7 +169,7 @@ export async function GET(request: Request) {
  * POST /api/system
  * Zero-Trust System Controller with Granular CBAC and HITL Gating.
  */
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     if (isSystemLockedDown()) {
       return Response.json(
@@ -268,6 +259,10 @@ export async function POST(request: Request) {
     const TAKEOVER_INPUT_ACTIONS = new Set([
       "move_mouse",
       "click_mouse",
+      "double_click",
+      "drag_mouse",
+      "mouse_down",
+      "mouse_up",
       "scroll",
       "type_text",
       "press_hotkey",
@@ -341,6 +336,16 @@ export async function POST(request: Request) {
           const idleSeconds = await getUserIdleSeconds();
           return Response.json({ ok: true, idleSeconds });
         }
+        case "manage_window": {
+          const action = (body.windowAction as "focus" | "minimize" | "maximize" | "restore" | "close" | "snap") || "focus";
+          const side = body.side as "left" | "right" | "top" | "bottom" | undefined;
+          const res = await manageWindow(
+            action,
+            String(body.title || ""),
+            side,
+          );
+          return Response.json({ ok: true, window: res });
+        }
       }
     }
 
@@ -408,6 +413,40 @@ export async function POST(request: Request) {
             executionMode,
             body.x === undefined ? undefined : Number(body.x),
             body.y === undefined ? undefined : Number(body.y),
+            body.button === "right" || body.button === "middle" ? body.button : "left"
+          );
+          return Response.json({ ok: true, input: result });
+        }
+        case "double_click": {
+          const result = await realMouseClick(
+            executionMode,
+            body.x === undefined ? undefined : Number(body.x),
+            body.y === undefined ? undefined : Number(body.y),
+            body.button === "right" || body.button === "middle" ? body.button : "left",
+            { double: true }
+          );
+          return Response.json({ ok: true, input: result });
+        }
+        case "drag_mouse": {
+          const result = await realMouseDrag(
+            executionMode,
+            Number(body.startX ?? body.x ?? 0),
+            Number(body.startY ?? body.y ?? 0),
+            Number(body.endX ?? body.x ?? 0),
+            Number(body.endY ?? body.y ?? 0)
+          );
+          return Response.json({ ok: true, input: result });
+        }
+        case "mouse_down": {
+          const result = await realMouseDown(
+            executionMode,
+            body.button === "right" || body.button === "middle" ? body.button : "left"
+          );
+          return Response.json({ ok: true, input: result });
+        }
+        case "mouse_up": {
+          const result = await realMouseUp(
+            executionMode,
             body.button === "right" || body.button === "middle" ? body.button : "left"
           );
           return Response.json({ ok: true, input: result });
@@ -511,3 +550,5 @@ export async function POST(request: Request) {
     return Response.json(body, { status });
   }
 }
+
+export const POST = withControlRequest(handlePost, "system");

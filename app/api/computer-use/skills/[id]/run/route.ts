@@ -1,6 +1,7 @@
 import { getDatabase } from "@/lib/server/database";
 import { getComputerSkill, recordSkillRun, recordComputerUseLog } from "@/lib/server/computer-skills-store";
 import { executeAction } from "@/lib/server/computer-use-engine";
+import { sameOriginMutationGuard } from "@/lib/security/request";
 import type { ActionExecutionResult, ScreenState } from "@/lib/computer-use-types";
 import { randomUUID } from "node:crypto";
 
@@ -16,6 +17,8 @@ export async function POST(
   request: Request,
   props: { params: Promise<{ id: string }> },
 ) {
+  const blocked = sameOriginMutationGuard(request);
+  if (blocked) return blocked;
   try {
     const { id } = await props.params;
     const body = (await request.json().catch(() => ({}))) as {

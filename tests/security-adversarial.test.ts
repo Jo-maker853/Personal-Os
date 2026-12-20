@@ -25,6 +25,7 @@ import {
 } from "../lib/security/session";
 import {
   initiatePairing,
+  consumePairingByPin,
   consumePairingToken,
   resetPairingState,
 } from "../lib/security/pairing";
@@ -177,6 +178,42 @@ test("Attack Vector 2b: Expired pairing token is rejected at API endpoint", asyn
   assert.equal(res.status, 400, "Invalid or expired pairing token must return 400");
   const data = await res.json();
   assert.equal(data.ok, false);
+});
+
+test("Attack Vector 2c: Repeated wrong PINs revoke the challenge before a guess can succeed", async () => {
+  resetPairingState();
+  const pairing = await initiatePairing({ role: "routine-only" });
+  const wrongPin = pairing.pin === "000000" ? "999999" : "000000";
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await assert.rejects(consumePairingByPin({ pin: wrongPin }), /Invalid or expired pairing PIN/);
+  }
+  await assert.rejects(consumePairingByPin({ pin: pairing.pin }), /Invalid or expired pairing PIN/);
+  await assert.rejects(consumePairingToken({ pairingId: pairing.pairingId, rawToken: pairing.rawToken, deviceName: "Late phone" }), /revoked/);
+});
+
+test("Only the local host can bootstrap a limited pairing challenge", async () => {
+  resetPairingState();
+  // Simulate a genuinely local request: server.mjs stamps the real TCP peer
+  // address, so a local connection carries x-agentic-peer-address: 127.0.0.1.
+  // Forged Host/X-Forwarded-Host headers without the stamp are treated as remote.
+  const request = (role: string, forwardedHost?: string, peer?: string) => new Request("http://127.0.0.1:3000/api/remote", {
+    method: "POST",
+    headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "content-type": "application/json", ...(forwardedHost ? { "x-forwarded-host": forwardedHost } : {}), ...(peer ? { "x-agentic-peer-address": peer } : {}) },
+    body: JSON.stringify({ action: "pair_init", role }),
+  });
+  assert.equal((await remotePost(request("computer-control", "phone.trycloudflare.com"))).status, 401);
+  // A LAN attacker forging only Host headers must be rejected outright.
+  assert.equal((await remotePost(request("admin"))).status, 401);
+  // A forged peer stamp claiming loopback still cannot request admin pairing.
+  assert.equal((await remotePost(request("admin", undefined, "127.0.0.1"))).status, 400);
+  const response = await remotePost(request("computer-control", undefined, "127.0.0.1"));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.match(body.pin, /^\d{6}$/);
+  assert.equal(body.mobileUrl, undefined, "pairing bootstrap must not advertise an insecure token-bearing URL");
+  assert.equal(body.qrPayload, undefined);
+  resetPairingState();
 });
 
 // =============================================================================
@@ -469,7 +506,8 @@ test("Attack Vector 6b: State-mutating POST with mismatched CSRF token is reject
     body: JSON.stringify({ action: "set_mute", muted: true }),
   });
   const resValidCsrf = await systemPost(reqValidCsrf);
-  assert.equal(resValidCsrf.status, 200, "Valid CSRF token must be accepted");
+  assert.equal(resValidCsrf.status, 403, "Valid pairing CSRF alone must not grant a device control session");
+  assert.equal((await resValidCsrf.json()).code, "CONTROL_SESSION_REQUIRED");
 });
 
 // =============================================================================

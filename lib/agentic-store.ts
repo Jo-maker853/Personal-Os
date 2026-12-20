@@ -144,6 +144,38 @@ export function initializeAgenticStore(database: DatabaseSync) {
     }
   } catch {}
 
+  // Semantic identity: a taught routine is unique per normalized name + trigger.
+  // Merge historical duplicates (survivor = newest, i.e. the latest procedure
+  // definition), re-point run history, then enforce the invariant so teach_task
+  // can never create duplicate noise again.
+  try {
+    const duplicates = database.prepare(`
+      SELECT lower(trim(name)) AS name_key, lower(trim(trigger_phrase)) AS trigger_key
+      FROM taught_tasks
+      GROUP BY 1, 2
+      HAVING COUNT(*) > 1
+    `).all() as Array<{ name_key: string; trigger_key: string }>;
+    for (const dup of duplicates) {
+      const survivors = database.prepare(`
+        SELECT id FROM taught_tasks
+        WHERE lower(trim(name)) = ? AND lower(trim(trigger_phrase)) = ?
+        ORDER BY created_at DESC
+      `).all(dup.name_key, dup.trigger_key) as Array<{ id: string }>;
+      const keeper = survivors[0];
+      for (const duplicate of survivors.slice(1)) {
+        database.prepare("UPDATE taught_task_runs SET task_id = ? WHERE task_id = ?").run(keeper.id, duplicate.id);
+        database.prepare(`
+          UPDATE taught_tasks SET
+            run_count = run_count + (SELECT run_count FROM taught_tasks WHERE id = ?),
+            last_run_at = COALESCE((SELECT last_run_at FROM taught_tasks WHERE id = ?), last_run_at)
+          WHERE id = ?
+        `).run(duplicate.id, duplicate.id, keeper.id);
+        database.prepare("DELETE FROM taught_tasks WHERE id = ?").run(duplicate.id);
+      }
+    }
+    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_taught_tasks_identity ON taught_tasks(lower(trim(name)), lower(trim(trigger_phrase)))");
+  } catch {}
+
   return database;
 }
 
@@ -306,8 +338,34 @@ function parseTaughtTaskRow(row: Record<string, unknown>): TaughtTask {
 export function createTaughtTask(
   database: DatabaseSync,
   task: Omit<TaughtTask, "createdAt" | "updatedAt" | "runCount">,
-): TaughtTask {
+): TaughtTask & { mergedExisting?: boolean } {
   const now = new Date().toISOString();
+
+  // Idempotent on semantic identity: re-teaching the same name + trigger
+  // updates the stored procedure instead of piling up duplicate tasks.
+  const existing = database.prepare(`
+    SELECT id FROM taught_tasks
+    WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(trigger_phrase)) = lower(trim(?))
+    LIMIT 1
+  `).get(task.name, task.triggerPhrase) as { id: string } | undefined;
+
+  if (existing) {
+    database.prepare(`
+      UPDATE taught_tasks SET
+        description = COALESCE(?, description),
+        steps = ?,
+        updated_at = ?
+      WHERE id = ?
+    `).run(
+      task.description || null,
+      JSON.stringify(task.steps),
+      now,
+      existing.id,
+    );
+    const merged = getTaughtTask(database, existing.id);
+    if (merged) return { ...merged, mergedExisting: true };
+  }
+
   const stmt = database.prepare(`
     INSERT INTO taught_tasks (id, name, trigger_phrase, description, steps, schedule_type, scheduled_time, interval_minutes, status, last_run_result, created_at, updated_at, last_run_at, run_count)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

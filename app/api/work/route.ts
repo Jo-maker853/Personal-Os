@@ -15,6 +15,7 @@ import {
   schedulePost,
   toggleTask,
   addTask,
+  updateTask,
   deleteTask,
   addExpense,
   triggerScraperJob,
@@ -67,7 +68,7 @@ export async function GET() {
       backupAi: aiStatus.backupProvider !== "none" ? aiStatus.backupProvider : null,
       git: true,
       scraper: true,
-      perplexity: true,
+      perplexity: aiStatus.configured,
     },
     queue: state.scraperJobs.filter((j) => j.status === "running" || j.status === "pending").length,
   });
@@ -193,9 +194,24 @@ Return ONLY the refined caption text. Do not include quotes or conversational pr
       }
 
       case "add_task": {
-        const { title } = body;
-        if (!title) return NextResponse.json({ error: "Task title required" }, { status: 400 });
-        const task = addTask(title);
+        const { title, priority, due } = body;
+        if (!title || typeof title !== "string") return NextResponse.json({ error: "Task title required" }, { status: 400 });
+        const task = addTask(title, {
+          priority: ["low", "normal", "high"].includes(priority) ? priority : undefined,
+          due: typeof due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : undefined,
+        });
+        return NextResponse.json({ ok: true, task });
+      }
+
+      case "update_task": {
+        const { id, title, priority, due } = body;
+        if (!id) return NextResponse.json({ error: "Task ID required" }, { status: 400 });
+        const task = updateTask(id, {
+          title: typeof title === "string" ? title : undefined,
+          priority: ["low", "normal", "high"].includes(priority) ? priority : undefined,
+          due: due === null ? null : typeof due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : undefined,
+        });
+        if (!task) return NextResponse.json({ error: "Task not found" }, { status: 404 });
         return NextResponse.json({ ok: true, task });
       }
 
@@ -305,10 +321,10 @@ Return ONLY the refined caption text. Do not include quotes or conversational pr
 
         // Trigger autonomous agent response
         let agentReply: { sender: string; avatar: string; model: string; content: string } = {
-          sender: "Hermes 3",
-          avatar: "⚡",
-          model: "Nous-70B",
-          content: `Goal registered: "${content}". Orchestrator routing: Decomposing into sub-agent work queues. Memory checkpoint written to Obsidian vault.`,
+          sender: "Local planner",
+          avatar: "⋅",
+          model: "offline",
+          content: "No AI provider is configured, so no agent replied. Set one up under Settings → AI and resend to get a real response.",
         };
 
         try {
@@ -364,13 +380,16 @@ Return a clean JSON object with keys:
       }
 
       case "sync_obsidian_vault": {
+        // Honest state: there is no Obsidian bridge in this build. Report the
+        // real local memory store instead of fabricating a sync result.
         const state = readContentOsState();
+        const totalNotes = state.memories?.length || 0;
         return NextResponse.json({
           ok: true,
-          synced: true,
-          vaultPath: "/vault/agent-os/",
-          totalNotes: (state.memories?.length || 0) + 138,
-          message: "Obsidian Vault bi-directional sync completed with zero collisions.",
+          synced: false,
+          configured: false,
+          totalNotes,
+          message: `Obsidian sync is not configured in this build. ${totalNotes} memory note${totalNotes === 1 ? "" : "s"} live in the local workspace database.`,
         });
       }
 

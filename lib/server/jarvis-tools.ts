@@ -1,9 +1,16 @@
+import { verifyMissionAction } from "@/lib/mission-verification";
 import "server-only";
+
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { isDuplicateAction } from "@/lib/server/action-dedupe";
 
 import { randomUUID } from "node:crypto";
 import type { ReminderItem, TaskItem, WorkspaceState, LiveFeedResponse, NewsletterFeedResponse } from "@/lib/types";
 import type {
   CompleteTaskArgs,
+  CompareArtifactsArgs,
   CreateReminderArgs,
   CreateTaskArgs,
   GetAudienceStatsArgs,
@@ -13,8 +20,14 @@ import type {
   GetRemindersArgs,
   ListTasksArgs,
   ProposedAction,
+  SaveDocumentArgs,
   ToolResult,
+  TriageArtifactArgs,
 } from "@/lib/jarvis-types";
+import { analyzeArtifactPath } from "@/lib/server/reverse-engineering-engine";
+import { compareReverseTasks } from "@/lib/server/reverse-engineering-compare";
+import { createReverseTask, getReverseTask } from "@/lib/server/reverse-engineering-store";
+import type { ReverseComparison } from "@/lib/reverse-engineering-types";
 import { getDatabase } from "@/lib/server/database";
 import { readWorkspaceState, writeWorkspaceState } from "@/lib/workspace-store";
 import { cleanTaskItems, completeTaskItems } from "@/lib/tasks";
@@ -614,6 +627,7 @@ export async function executeOpenUrl(args: OpenUrlArgs): Promise<ToolResult<{
   searchQuery?: string;
   autoOpen: boolean;
   openedOnDevice: boolean;
+  duplicate?: boolean;
 }>> {
   let targetUrl = (args.url || "").trim();
   const dest = (args.destination || "").toLowerCase().trim();
@@ -683,6 +697,15 @@ export async function executeOpenUrl(args: OpenUrlArgs): Promise<ToolResult<{
   // The agent now acts on the real device first: the OS default browser opens
   // the tab server-side (no popup blocker, works from voice). The dashboard
   // client only falls back to window.open when device opening failed.
+  // One-action-once: an identical URL claimed moments ago (compound segment,
+  // fast path + model loop, client retry) is never opened a second time.
+  if (isDuplicateAction("open_url", targetUrl, 8_000)) {
+    return {
+      ok: true,
+      data: { url: targetUrl, label, destination: dest || undefined, searchQuery: query || undefined, autoOpen: false, openedOnDevice: true, duplicate: true },
+      meta: { source: "browser_action", timestamp: new Date().toISOString() },
+    };
+  }
   let openedOnDevice = false;
   if (args.openOnDevice !== false) {
     try {
@@ -706,6 +729,68 @@ export async function executeOpenUrl(args: OpenUrlArgs): Promise<ToolResult<{
     },
     meta: { source: "browser_action", timestamp: new Date().toISOString() },
   };
+}
+
+// Tool 13b: save_document — the Deep Work / Creative file-delivery channel.
+// Long-form artifacts land in Documents/Jarvis as dated markdown files. The
+// folder and file name are generated server-side (title is slugified, no
+// path input is accepted), so a model can never write outside the vault.
+export async function executeSaveDocument(
+  args: SaveDocumentArgs,
+): Promise<ToolResult<{ name: string; path: string; bytes: number; words: number; kind: string; excerpt: string }>> {
+  const content = (args.content || "").trim();
+  if (!content) {
+    return { ok: false, error: { code: "MISSING_CONTENT", message: "There is no content to save — the document body was empty.", retryable: false } };
+  }
+  const rawTitle = (args.title || "").trim() || "Jarvis Document";
+  const kind = ((args.kind || "document").toLowerCase().match(/[a-z0-9-]+/g) || ["document"]).join("-");
+  const slug = rawTitle
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || "document";
+
+  const vaultDir = path.join(os.homedir(), "Documents", "Jarvis");
+  try {
+    await fs.mkdir(vaultDir, { recursive: true });
+    const stamp = new Date().toISOString().slice(0, 10);
+    let name = `${slug}-${stamp}.md`;
+    let filePath = path.join(vaultDir, name);
+    let version = 2;
+    while (true) {
+      try {
+        await fs.access(filePath);
+        name = `${slug}-${stamp}-${version}.md`;
+        filePath = path.join(vaultDir, name);
+        version += 1;
+        if (version > 50) throw new Error("too many versions");
+      } catch {
+        break;
+      }
+    }
+    const header = `# ${rawTitle}\n\n_Saved by J.A.R.V.I.S. ${kind} engine — ${new Date().toLocaleString()}_\n\n---\n\n`;
+    const body = header + content + "\n";
+    await fs.writeFile(filePath, body, "utf8");
+    const stat = await fs.stat(filePath);
+    const words = content.split(/\s+/).filter(Boolean).length;
+    // The excerpt lets the Deep Work critic verify content claims against
+    // what was actually written, not just against the specialist's say-so.
+    const excerpt = content.replace(/\s+/g, " ").slice(0, 400);
+    return {
+      ok: true,
+      data: { name, path: filePath, bytes: stat.size, words, kind, excerpt },
+      meta: { source: "document_vault", timestamp: new Date().toISOString() },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: {
+        code: "SAVE_FAILED",
+        message: `Could not write the document to ${vaultDir}: ${err instanceof Error ? err.message : "unknown error"}`,
+        retryable: true,
+      },
+    };
+  }
 }
 
 // Tool 14: teach_task
@@ -768,10 +853,20 @@ export async function executeListTaughtTasks(args: ListTaughtTasksArgs = {}): Pr
 }
 
 // Tool 16: run_taught_task
+/**
+ * Replays a taught routine. When the caller supplies a `stepExecutor` (the
+ * chat agent's full 65-tool dispatch), steps that name a real tool run through
+ * it — device actions, shell, Android, everything. Without one (scheduler,
+ * REST), the keyword matcher over the data-tool subset is used and unknown
+ * steps are reported as unexecuted instead of silently faked.
+ */
+export type TaughtStepExecutor = (tool: string, args: Record<string, unknown>) => Promise<ToolResult>;
+
 export async function executeRunTaughtTask(
   args: RunTaughtTaskArgs,
   clientTimeZone = "UTC",
   triggeredBy: "user" | "scheduler" | "voice" = "user",
+  stepExecutor?: TaughtStepExecutor,
 ): Promise<ToolResult<{
   task: TaughtTask;
   stepResults: Array<{ stepIndex: number; instruction: string; result: unknown; success: boolean }>;
@@ -804,7 +899,12 @@ export async function executeRunTaughtTask(
     let res: ToolResult;
 
     try {
-      if (tool === "create_task" || instruction.toLowerCase().startsWith("add task") || instruction.toLowerCase().startsWith("create task")) {
+      if (stepExecutor && step.tool) {
+        // Real dispatch path: the step names a concrete tool — run it through
+        // the same executor the live agent uses, so taught routines get the
+        // full device power, not a keyword approximation.
+        res = await stepExecutor(step.tool, (step.args || {}) as Record<string, unknown>);
+      } else if (tool === "create_task" || instruction.toLowerCase().startsWith("add task") || instruction.toLowerCase().startsWith("create task")) {
         const title = (step.args?.title as string) || instruction.replace(/^(add|create)\s+task:?\s*/i, "");
         res = await executeCreateTask({ title, ...(step.args || {}) }, clientTimeZone);
       } else if (tool === "list_tasks" || instruction.toLowerCase().includes("list tasks") || instruction.toLowerCase().includes("check tasks")) {
@@ -966,19 +1066,28 @@ export async function executeStartComputerMission(
       error: { code: "MISSING_GOAL", message: "Mission goal is required.", retryable: false },
     };
   }
+  if (!args.expectedOutcome?.trim()) {
+    return { ok: false, error: { code: "MISSING_EXPECTED_OUTCOME", message: "Specify literal text the public source must contain before starting research.", retryable: false } };
+  }
 
-  const database = getDatabase();
-  const mission = await startAutonomousMission(database, {
-    goal: args.goal.trim(),
-    mode: args.mode || "away",
-    userAway: args.userAway !== false,
-  });
+  let mission: AutonomousMission;
+  try {
+    const database = getDatabase();
+    mission = await startAutonomousMission(database, {
+      goal: args.goal.trim(),
+      expectedOutcome: args.expectedOutcome.trim(),
+      mode: args.mode || "away",
+      userAway: args.userAway !== false,
+    });
+  } catch (error) {
+    return { ok: false, error: { code: "MISSION_NOT_STARTED", message: error instanceof Error ? error.message : "Research mission could not start.", retryable: false } };
+  }
 
   return {
     ok: true,
     data: {
       mission,
-      message: `Autonomous mission initiated. Running unattended in background with ${mission.totalSubtasks} planned subtasks while you are away.`,
+        message: `Public-source research started with ${mission.totalSubtasks} planned checkpoint. Review the observed text and verification in Work. No desktop input is used.`,
     },
     meta: { source: "computer_use_engine", timestamp: new Date().toISOString() },
   };
@@ -1022,7 +1131,9 @@ export async function executeRunComputerSkill(
       }
     }
 
-    const res = await executeAction(step, currentScreen, { cursorFrom: cursor });
+    const res = await executeAction(step, currentScreen, { cursorFrom: cursor, inputMode: "agent_owned" });
+    const verification = verifyMissionAction(step, res);
+    if (!verification.verified) { res.success = false; res.error = verification.reason; }
     stepResults.push(res);
     if (res.cursorPosition) cursor = res.cursorPosition;
     if (res.screenState) currentScreen = res.screenState;
@@ -1032,7 +1143,8 @@ export async function executeRunComputerSkill(
   const completedSteps = stepResults.filter((s) => s.success).length;
 
   return {
-    ok: true,
+    ok: completedSteps === skill.steps.length,
+    ...(completedSteps < skill.steps.length ? { error: { code: "STEP_FAILED", message: stepResults.find(step => !step.success)?.error || "A step could not be verified.", retryable: false } } : {}),
     data: {
       skill,
       stepResults,
@@ -1100,6 +1212,100 @@ export async function executeGetComputerStatus(
     },
     meta: { source: "computer_use_engine", timestamp: new Date().toISOString() },
   };
+}
+
+// Tool 74: triage_artifact — Reverse Lab static triage (REA evidence discipline)
+export async function executeTriageArtifact(
+  args: TriageArtifactArgs,
+): Promise<
+  ToolResult<{
+    task: {
+      id: string;
+      fileName: string;
+      format: string;
+      formatLabel: string;
+      sizeBytes: number;
+      sha256: string;
+      entropy: number;
+      status: string;
+      summary: string;
+      findingCount: number;
+      highFindings: Array<{ severity: string; title: string; detail: string }>;
+      unknownCount: number;
+      unknowns: Array<{ question: string; severity: string }>;
+    };
+  }>
+> {
+  const artifactPath = typeof args.path === "string" ? args.path.trim() : "";
+  if (!artifactPath) {
+    return { ok: false, error: { code: "INVALID_ARGS", message: "An absolute artifact path is required.", retryable: false } };
+  }
+  try {
+    const task = await analyzeArtifactPath(artifactPath);
+    createReverseTask(getDatabase(), task);
+    // Result firewall: chat gets the identity, summary, findings and unknowns —
+    // never the full literal inventory.
+    return {
+      ok: true,
+      data: {
+        task: {
+          id: task.id,
+          fileName: task.fileName,
+          format: task.format,
+          formatLabel: task.formatLabel,
+          sizeBytes: task.sizeBytes,
+          sha256: task.sha256,
+          entropy: task.entropy,
+          status: task.status,
+          summary: task.summary,
+          findingCount: task.findings.length,
+          highFindings: task.findings.map((finding) => ({ severity: finding.severity, title: finding.title, detail: finding.detail })),
+          unknownCount: task.unknowns.length,
+          unknowns: task.unknowns.map((unknown) => ({ question: unknown.question, severity: unknown.severity })),
+        },
+      },
+      meta: { source: "reverse_engineering", timestamp: new Date().toISOString() },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Artifact triage failed.";
+    const code = /not found/i.test(message) ? "NOT_FOUND" : /absolute path|too large|not a regular file/i.test(message) ? "INVALID_ARGS" : "TRIAGE_FAILED";
+    return { ok: false, error: { code, message, retryable: code === "TRIAGE_FAILED" } };
+  }
+}
+
+// Tool 75: compare_artifacts — REA-style differential comparison
+export async function executeCompareArtifacts(
+  args: CompareArtifactsArgs,
+): Promise<ToolResult<{ comparison: ReverseComparison }>> {
+  const database = getDatabase();
+  const resolveTask = async (id?: string, artifactPath?: string) => {
+    if (id) {
+      const task = getReverseTask(database, id);
+      if (!task) throw new Error(`Analysis task ${id} was not found.`);
+      return task;
+    }
+    if (artifactPath) {
+      return await analyzeArtifactPath(artifactPath);
+    }
+    throw new Error("Provide either an analysis task id or an artifact path for each side.");
+  };
+  try {
+    const left = await resolveTask(args.leftId, args.leftPath);
+    const right = await resolveTask(args.rightId, args.rightPath);
+    if (left.id === right.id) {
+      return { ok: false, error: { code: "INVALID_ARGS", message: "Select two different artifacts to compare.", retryable: false } };
+    }
+    const comparison = compareReverseTasks(left, right);
+    return {
+      ok: true,
+      data: { comparison },
+      meta: { source: "reverse_engineering", timestamp: new Date().toISOString() },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Artifact comparison failed.";
+    const code = /not found/i.test(message) ? "NOT_FOUND" : /absolute path|too large|not a regular file/i.test(message) ? "INVALID_ARGS" : "COMPARE_FAILED";
+    return { ok: false, error: { code, message, retryable: code === "COMPARE_FAILED" } };
+  }
 }
 
 

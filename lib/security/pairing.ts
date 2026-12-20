@@ -22,6 +22,7 @@ export interface PairingRecord {
   createdAt: number;
   expiresAt: number;
   status: PairingStatus;
+  failedPinAttempts: number;
   requestedByDeviceId?: string;
 }
 
@@ -35,7 +36,7 @@ export interface PairedDevice {
   userAgent?: string;
 }
 
-export const PAIRING_TTL_MS = 60 * 1000; // Strict 60-second TTL
+export const PAIRING_TTL_MS = 5 * 60 * 1000; // 5-minute TTL
 
 // In-memory pairing records & device registry with atomic state transitions
 const pairingRecords = new Map<string, PairingRecord>();
@@ -43,7 +44,7 @@ const pairedDevices = new Map<string, PairedDevice>();
 
 /**
  * Initiates a cryptographic pairing challenge.
- * Generates high-entropy token and dynamic QR payload with a strict 60-second TTL.
+ * Generates high-entropy token and dynamic QR payload with a five-minute TTL.
  */
 export async function initiatePairing(params: {
   role?: Role;
@@ -77,6 +78,7 @@ export async function initiatePairing(params: {
     createdAt: now,
     expiresAt,
     status: "PENDING",
+    failedPinAttempts: 0,
     requestedByDeviceId: params.requestedByDeviceId,
   };
 
@@ -113,7 +115,7 @@ export async function initiatePairing(params: {
 
 /**
  * Consumes an ephemeral pairing token, enforcing one-time usability (replay immunity),
- * strict 60-second TTL, constant-time verification, and session minting.
+ * five-minute TTL, constant-time verification, and session minting.
  */
 export async function consumePairingToken(params: {
   pairingId: string;
@@ -143,7 +145,7 @@ export async function consumePairingToken(params: {
     throw new Error("Pairing challenge has been revoked.");
   }
 
-  // Enforce Strict TTL (60 seconds)
+  // Enforce the five-minute TTL.
   const now = Date.now();
   if (now > record.expiresAt || record.status === "EXPIRED") {
     record.status = "EXPIRED";
@@ -192,6 +194,72 @@ export async function consumePairingToken(params: {
     sessionToken,
     csrfToken,
     role: record.role,
+  };
+}
+
+/**
+ * Consumes an active pairing challenge using only the 6-digit PIN.
+ */
+export async function consumePairingByPin(params: {
+  pin: string;
+  deviceName?: string;
+  userAgent?: string;
+}): Promise<{
+  deviceId: string;
+  sessionToken: string;
+  csrfToken: string;
+  role: Role;
+}> {
+  const { pin, deviceName, userAgent } = params;
+  const now = Date.now();
+  let matchedRecord: PairingRecord | null = null;
+  const activeRecords: PairingRecord[] = [];
+
+  for (const record of pairingRecords.values()) {
+    if (record.status === "PENDING" && now <= record.expiresAt) {
+      activeRecords.push(record);
+      if (verifyHashWithSalt(pin, record.pinHash, record.pinSalt)) {
+        matchedRecord = record;
+        break;
+      }
+    }
+  }
+
+  if (!matchedRecord) {
+    // A short PIN is useful for manual pairing but must not remain guessable
+    // for its full lifetime. Lock active challenges after five wrong attempts.
+    for (const record of activeRecords) {
+      record.failedPinAttempts += 1;
+      if (record.failedPinAttempts >= 5) record.status = "REVOKED";
+    }
+    throw new Error("Invalid or expired pairing PIN.");
+  }
+
+  matchedRecord.status = "CONSUMED";
+
+  const deviceId = `dev_${generateCsprngToken(12)}`;
+  const device: PairedDevice = {
+    deviceId,
+    deviceName: (deviceName || "Remote Controller").trim().slice(0, 50),
+    role: matchedRecord.role,
+    pairedAt: now,
+    lastActiveAt: now,
+    status: "ACTIVE",
+    userAgent,
+  };
+  pairedDevices.set(deviceId, device);
+
+  const { token: sessionToken, csrfToken } = await createSession({
+    deviceId,
+    role: matchedRecord.role,
+    metadata: { deviceName: device.deviceName, userAgent },
+  });
+
+  return {
+    deviceId,
+    sessionToken,
+    csrfToken,
+    role: matchedRecord.role,
   };
 }
 

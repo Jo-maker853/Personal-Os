@@ -194,6 +194,82 @@ export class HitlCompiler {
         };
 
         nodes.push(node);
+      } else if (ev.category === "INPUT" && ev.dragDrop) {
+        const ariaName = ev.targetDom?.ariaName || ev.targetDom?.innerText || "";
+        const node: ActionNode = {
+          stepId,
+          actionType: "DRAG_DROP",
+          targets: {
+            ariaSelector: ev.targetDom?.ariaRole ? `[role="${ev.targetDom.ariaRole}"][name="${ariaName}"]` : undefined,
+            cssSelector: ev.targetDom?.cssSelector,
+            xpath: ev.targetDom?.xpath,
+            textFallback: ev.targetDom?.innerText,
+            visualAnchor: {
+              perceptualHash: ev.visual?.perceptualHash || "0000000000000000",
+              boundingBox: ev.targetDom?.boundingBox || { x: ev.dragDrop.startX, y: ev.dragDrop.startY, width: 100, height: 40 },
+              referenceScreenshotPath: ev.visual?.referencePath || "",
+            },
+          },
+          payload: {
+            literalValue: `${ev.dragDrop.startX},${ev.dragDrop.startY}->${ev.dragDrop.endX},${ev.dragDrop.endY}`,
+          },
+          guards: {
+            preconditions: [{ type: "ELEMENT_EXISTS", expression: "body" }],
+            postconditions: [],
+            timeoutMs: 10000,
+          },
+          governance: {
+            riskLevel: "MEDIUM",
+            requiresExplicitApproval: false,
+          },
+        };
+        nodes.push(node);
+      } else if (ev.category === "INPUT" && ev.fileDrop) {
+        const primaryFile = ev.fileDrop.filePaths[0] || "";
+        let paramKey: string | undefined;
+        if (primaryFile) {
+          const paramDef: ParameterDefinition = {
+            name: `upload_file_${Object.keys(extractedParameters).length + 1}`,
+            type: "string",
+            description: `Dynamic file upload path (default: ${primaryFile})`,
+            defaultValue: primaryFile,
+            required: true,
+          };
+          extractedParameters[paramDef.name] = paramDef;
+          paramKey = paramDef.name;
+          requiredParams.push(paramDef.name);
+          analysisNotes.push(`Extracted upload path parameter "${paramDef.name}"`);
+        }
+        const ariaName = ev.targetDom?.ariaName || ev.targetDom?.innerText || "";
+        const node: ActionNode = {
+          stepId,
+          actionType: "FILE_UPLOAD",
+          targets: {
+            ariaSelector: ev.targetDom?.ariaRole ? `[role="${ev.targetDom.ariaRole}"][name="${ariaName}"]` : undefined,
+            cssSelector: ev.targetDom?.cssSelector,
+            xpath: ev.targetDom?.xpath,
+            textFallback: ev.targetDom?.innerText,
+            visualAnchor: {
+              perceptualHash: ev.visual?.perceptualHash || "0000000000000000",
+              boundingBox: ev.targetDom?.boundingBox || { x: 0, y: 0, width: 200, height: 60 },
+              referenceScreenshotPath: ev.visual?.referencePath || "",
+            },
+          },
+          payload: {
+            parameterKey: paramKey,
+            literalValue: paramKey ? undefined : primaryFile,
+          },
+          guards: {
+            preconditions: primaryFile ? [{ type: "FILE_EXISTS", expression: primaryFile }] : [{ type: "ELEMENT_EXISTS", expression: "body" }],
+            postconditions: [],
+            timeoutMs: 15000,
+          },
+          governance: {
+            riskLevel: "HIGH",
+            requiresExplicitApproval: false,
+          },
+        };
+        nodes.push(node);
       } else if (ev.category === "FORK" && ev.modalState) {
         // Synthesize conditional modal dismissal wait condition
         nodes.push({

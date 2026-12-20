@@ -5,6 +5,7 @@ import { globalIdempotencyStore } from "@/lib/gateway/idempotency";
 import { parseIntent, globalApprovalStore } from "@/lib/gateway/policy";
 import { globalJobQueue } from "@/lib/gateway/queue";
 import type { GatewayJob, ProviderName } from "@/lib/gateway/types";
+import { triggerGlobalLockdown } from "@/lib/security/panic";
 
 export const dynamic = "force-dynamic";
 
@@ -101,7 +102,31 @@ export async function POST(req: Request) {
     );
   }
 
-  // 8. Intent Parsing & Sensitivity Evaluation
+  // 8. Financial Receipt / Expense Telemetry Ingestion
+  const { isFinancialTelemetryText, processWhatsAppExpensePayload } = await import(
+    "@/lib/server/whatsapp-expense-handler"
+  );
+  if (isFinancialTelemetryText(inbound.text)) {
+    const expenseResult = await processWhatsAppExpensePayload({
+      senderNumber: inbound.senderNumber,
+      type: "text",
+      rawText: inbound.text,
+      sendReply: true,
+    });
+    globalIdempotencyStore.complete(inbound.messageId);
+    return NextResponse.json(
+      {
+        status: "expense_processed",
+        substatus: expenseResult.status,
+        replyMessage: expenseResult.replyMessage,
+        contentHash: expenseResult.contentHash,
+        todayTotal: expenseResult.todayTotal,
+      },
+      { status: 200 },
+    );
+  }
+
+  // 9. Intent Parsing & Sensitivity Evaluation
   const parsed = parseIntent(inbound.text);
 
   // Handle APPROVE <code>
@@ -151,15 +176,24 @@ export async function POST(req: Request) {
     return NextResponse.json({ status: "cancelled" }, { status: 200 });
   }
 
-  // Handle PANIC / LOCKDOWN
+  // Handle PANIC / LOCKDOWN — engage the real panic circuit breaker. A text
+  // reply alone never invalidated sessions, killed subprocesses, or revoked
+  // device grants; the lockdown state machine must actually run here.
   if (parsed.intent === "panic") {
     globalApprovalStore.cancelPendingForSender(inbound.senderNumber);
+    const lockdown = await triggerGlobalLockdown(
+      `PANIC requested over WhatsApp by ${inbound.senderNumber}`,
+      `whatsapp:${inbound.senderNumber}`
+    );
     await adapter.sendMessage({
       to: inbound.senderNumber,
-      text: "🚨 EMERGENCY LOCKDOWN TRIGGERED: All pending operations aborted and remote agent runtime secured.",
+      text: `🚨 EMERGENCY LOCKDOWN ENGAGED: ${lockdown.terminatedProcesses} subprocesses terminated, all sessions and device grants revoked. Recover from the host console with an admin reset.`,
     });
     globalIdempotencyStore.complete(inbound.messageId);
-    return NextResponse.json({ status: "panic_activated" }, { status: 200 });
+    return NextResponse.json(
+      { status: "panic_activated", terminatedProcesses: lockdown.terminatedProcesses },
+      { status: 200 }
+    );
   }
 
   // Handle HELP

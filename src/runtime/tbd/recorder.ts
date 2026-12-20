@@ -12,9 +12,15 @@ import type {
   RawRecordingSession,
   RawMouseInteraction,
   RawKeyboardInteraction,
+  RawScrollInteraction,
+  RawDragDropInteraction,
+  RawFileDropInteraction,
   RawDomMetadata,
   RawVisualSnapshot,
 } from "./types";
+
+// Hesitation detection threshold (user paused / deliberated before action)
+export const HESITATION_THRESHOLD_MS = 1500;
 
 // Security Regex Patterns for Ingestion Sanitization
 const SENSITIVE_INPUT_NAME_REGEX = /pass(?:word)?|secret|token|api[_-]?key|auth|bearer|credit[_-]?card|cvv|cvc|ssn/i;
@@ -111,10 +117,13 @@ export class DemonstrationRecorder {
       };
     }
 
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
+
     const event: RawDemonstrationEvent = {
       eventId: `ev_${randomUUID().slice(0, 8)}`,
       timestamp: now,
       timeSinceLastEventMs,
+      isHesitation,
       category: "INPUT",
       mouse,
       targetDom: params.domTarget,
@@ -141,6 +150,7 @@ export class DemonstrationRecorder {
     const now = Date.now();
     const timeSinceLastEventMs = this.events.length === 0 ? 0 : now - this.lastEventTimestamp;
     this.lastEventTimestamp = now;
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
 
     const { sanitizedText, isMasked } = this.sanitizeValue(
       params.text,
@@ -160,6 +170,7 @@ export class DemonstrationRecorder {
       eventId: `ev_${randomUUID().slice(0, 8)}`,
       timestamp: now,
       timeSinceLastEventMs,
+      isHesitation,
       category: "INPUT",
       keyboard,
       targetDom: params.domTarget,
@@ -178,11 +189,13 @@ export class DemonstrationRecorder {
     const now = Date.now();
     const timeSinceLastEventMs = this.events.length === 0 ? 0 : now - this.lastEventTimestamp;
     this.lastEventTimestamp = now;
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
 
     const event: RawDemonstrationEvent = {
       eventId: `ev_${randomUUID().slice(0, 8)}`,
       timestamp: now,
       timeSinceLastEventMs,
+      isHesitation,
       category: "NAVIGATION",
       navigationUrl: url,
       sanitized: true,
@@ -205,10 +218,13 @@ export class DemonstrationRecorder {
     const timeSinceLastEventMs = this.events.length === 0 ? 0 : now - this.lastEventTimestamp;
     this.lastEventTimestamp = now;
 
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
+
     const event: RawDemonstrationEvent = {
       eventId: `ev_${randomUUID().slice(0, 8)}`,
       timestamp: now,
       timeSinceLastEventMs,
+      isHesitation,
       category: "FORK",
       modalState: {
         detected: true,
@@ -216,6 +232,140 @@ export class DemonstrationRecorder {
         isDismissal: params.isDismissal,
       },
       targetDom: params.domTarget,
+      sanitized: true,
+    };
+
+    this.events.push(event);
+    return event;
+  }
+
+  /**
+   * Records a scroll action with directional offsets and visual context.
+   */
+  public recordScroll(params: {
+    deltaX: number;
+    deltaY: number;
+    domTarget?: RawDomMetadata;
+    visualSnippet?: string | Buffer;
+    viewport?: { width: number; height: number; dpiScale: number };
+  }): RawDemonstrationEvent {
+    this.assertRecording();
+    const now = Date.now();
+    const timeSinceLastEventMs = this.events.length === 0 ? 0 : now - this.lastEventTimestamp;
+    this.lastEventTimestamp = now;
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
+
+    let visual: RawVisualSnapshot | undefined;
+    if (params.visualSnippet) {
+      const hash = computePerceptualHash(params.visualSnippet);
+      visual = {
+        viewport: params.viewport || { width: 1920, height: 1080, dpiScale: 1.0 },
+        perceptualHash: hash,
+        screenshotBase64: typeof params.visualSnippet === "string" ? params.visualSnippet : params.visualSnippet.toString("base64"),
+      };
+    }
+
+    const event: RawDemonstrationEvent = {
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      timestamp: now,
+      timeSinceLastEventMs,
+      isHesitation,
+      category: "INPUT",
+      scroll: { deltaX: params.deltaX, deltaY: params.deltaY },
+      targetDom: params.domTarget,
+      visual,
+      sanitized: true,
+    };
+
+    this.events.push(event);
+    return event;
+  }
+
+  /**
+   * Records a drag-and-drop gesture across coordinates.
+   */
+  public recordDragDrop(params: {
+    startX: number;
+    startY: number;
+    endX: number;
+    endY: number;
+    button?: "left" | "middle" | "right";
+    domTarget?: RawDomMetadata;
+    visualSnippet?: string | Buffer;
+    viewport?: { width: number; height: number; dpiScale: number };
+  }): RawDemonstrationEvent {
+    this.assertRecording();
+    const now = Date.now();
+    const timeSinceLastEventMs = this.events.length === 0 ? 0 : now - this.lastEventTimestamp;
+    this.lastEventTimestamp = now;
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
+
+    let visual: RawVisualSnapshot | undefined;
+    if (params.visualSnippet) {
+      const hash = computePerceptualHash(params.visualSnippet);
+      visual = {
+        viewport: params.viewport || { width: 1920, height: 1080, dpiScale: 1.0 },
+        perceptualHash: hash,
+        screenshotBase64: typeof params.visualSnippet === "string" ? params.visualSnippet : params.visualSnippet.toString("base64"),
+      };
+    }
+
+    const event: RawDemonstrationEvent = {
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      timestamp: now,
+      timeSinceLastEventMs,
+      isHesitation,
+      category: "INPUT",
+      dragDrop: {
+        startX: params.startX,
+        startY: params.startY,
+        endX: params.endX,
+        endY: params.endY,
+        button: params.button || "left",
+      },
+      targetDom: params.domTarget,
+      visual,
+      sanitized: true,
+    };
+
+    this.events.push(event);
+    return event;
+  }
+
+  /**
+   * Records a file drop / upload interaction with local file paths.
+   */
+  public recordFileDrop(params: {
+    filePaths: string[];
+    domTarget?: RawDomMetadata;
+    visualSnippet?: string | Buffer;
+    viewport?: { width: number; height: number; dpiScale: number };
+  }): RawDemonstrationEvent {
+    this.assertRecording();
+    const now = Date.now();
+    const timeSinceLastEventMs = this.events.length === 0 ? 0 : now - this.lastEventTimestamp;
+    this.lastEventTimestamp = now;
+    const isHesitation = timeSinceLastEventMs >= HESITATION_THRESHOLD_MS;
+
+    let visual: RawVisualSnapshot | undefined;
+    if (params.visualSnippet) {
+      const hash = computePerceptualHash(params.visualSnippet);
+      visual = {
+        viewport: params.viewport || { width: 1920, height: 1080, dpiScale: 1.0 },
+        perceptualHash: hash,
+        screenshotBase64: typeof params.visualSnippet === "string" ? params.visualSnippet : params.visualSnippet.toString("base64"),
+      };
+    }
+
+    const event: RawDemonstrationEvent = {
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      timestamp: now,
+      timeSinceLastEventMs,
+      isHesitation,
+      category: "INPUT",
+      fileDrop: { filePaths: [...params.filePaths] },
+      targetDom: params.domTarget,
+      visual,
       sanitized: true,
     };
 

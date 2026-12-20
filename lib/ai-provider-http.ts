@@ -24,7 +24,7 @@ export async function aiProviderJson(
       ...init,
       cache: "no-store",
       redirect: "manual",
-      signal: controller.signal,
+      signal: init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal,
     });
     if (!response.ok || response.redirected) {
       await response.body?.cancel().catch(() => undefined);
@@ -63,6 +63,7 @@ export async function aiProviderJson(
       throw new AiProviderRequestError(`${label} returned an unsupported response.`);
     return payload as Record<string, unknown>;
   } catch (error) {
+    init.signal?.throwIfAborted();
     if (error instanceof AiProviderRequestError) throw error;
     throw new AiProviderRequestError(controller.signal.aborted
       ? `${label} timed out. Check that the service is running, then try again.`

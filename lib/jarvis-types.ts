@@ -19,12 +19,18 @@ export type JarvisActionConfirmation = {
 
 export type JarvisChatRequest = {
   conversationId?: string;
+  /** Active Crew agent — routes the turn through a user-created specialist persona. */
+  agentId?: string;
   messages: Array<{
     role: JarvisMessageRole;
     content: string;
     toolCallId?: string;
   }>;
   mode: "chat" | "voice";
+  /** Voice Stage capability mode — tunes the brain's persona and step budget. */
+  voiceMode?: "general" | "deep_work" | "creative" | "system_control" | "learning" | "quick_actions";
+  /** Set by the Deep Work engine on its own stage turns so long-haul escalation never recurses. */
+  deepWorkInternal?: string;
   confirmation?: JarvisActionConfirmation;
   clientTimeZone?: string;
 };
@@ -37,11 +43,27 @@ export type ToolResult<T = unknown> = {
     message: string;
     retryable: boolean;
   };
+  /** Present when a blocked sensitive device action is awaiting one-time user approval. */
+  approval?: DeviceApprovalProposal;
   meta?: {
     source?: string;
     timestamp: string;
     truncated?: boolean;
   };
+};
+
+/**
+ * A sensitive device action proposed inside a chat/voice stream. Confirming it
+ * approves `digest` once, then the UI replays {tool, args} to the non-streaming
+ * broker at /api/control/execute, which consumes the receipt and actuates.
+ */
+export type DeviceApprovalProposal = {
+  digest: string;
+  endpoint: string;
+  tool: string;
+  args: Record<string, unknown>;
+  title: string;
+  detail: string;
 };
 
 export type ProposedAction = {
@@ -57,7 +79,12 @@ export type JarvisEvent =
   | { type: "text_delta"; text: string }
   | { type: "tool_start"; tool: string; label: string }
   | { type: "tool_result"; tool: string; result: ToolResult }
+  | { type: "step"; index: number; label: string }
+  | { type: "task_status"; taskId: string; status: string; stepCount: number }
   | { type: "confirmation_required"; actionId: string; action: ProposedAction }
+  | { type: "device_approval_required"; tool: string; label: string; approval: DeviceApprovalProposal }
+  /** Emitted once per objective: the deterministic analyze → plan result. */
+  | { type: "analysis"; domain: string; intent: string; plan: string[] }
   | { type: "error"; code: string; message: string; retryable: boolean }
   | { type: "done"; conversationId: string };
 
@@ -141,6 +168,15 @@ export type RunTaughtTaskArgs = {
   triggerPhrase?: string;
 };
 
+/** save_document — persists a long-form artifact (essay, report, story) to the
+ *  user's Documents/Jarvis folder. The destination folder is fixed server-side;
+ *  only the title influences the generated file name. */
+export type SaveDocumentArgs = {
+  title?: string;
+  content?: string;
+  kind?: string;
+};
+
 export type ListTaughtTasksArgs = {
   limit?: number;
 };
@@ -167,6 +203,7 @@ export type ScheduleTaughtTaskArgs = {
 
 export type StartComputerMissionArgs = {
   goal: string;
+  expectedOutcome?: string;
   mode?: "away" | "interactive";
   userAway?: boolean;
 };
@@ -193,6 +230,17 @@ export type TeachComputerSkillArgs = {
 
 export type GetComputerStatusArgs = {
   limit?: number;
+};
+
+export type TriageArtifactArgs = {
+  path: string;
+};
+
+export type CompareArtifactsArgs = {
+  leftId?: string;
+  rightId?: string;
+  leftPath?: string;
+  rightPath?: string;
 };
 
 // --- Device bridge tools (real system actuation) ---
@@ -265,3 +313,68 @@ export type JarvisUiState =
   | "speaking"
   | "error";
 
+export type ExecPyArgs = {
+  code: string;
+  sessionId?: string;
+  language?: "python" | "powershell";
+};
+
+export type ComputerToolArgs = {
+  actions: Array<{
+    type: "click" | "double_click" | "triple_click" | "middle_click" | "right_click" | "mouse_down" | "mouse_up" | "drag" | "move" | "scroll" | "keypress" | "type" | "wait" | "screenshot";
+    button?: "left" | "right" | "middle";
+    x?: number;
+    y?: number;
+    startX?: number;
+    startY?: number;
+    endX?: number;
+    endY?: number;
+    text?: string;
+    keys?: string;
+    combo?: string;
+    dx?: number;
+    dy?: number;
+    delayMs?: number;
+  }>;
+  sessionId?: string;
+};
+
+export type ManageWindowArgs = {
+  action: "focus" | "minimize" | "maximize" | "restore" | "close" | "snap" | "list";
+  title?: string;
+  side?: "left" | "right" | "top" | "bottom";
+};
+
+export type FindAndOpenFileArgs = {
+  query: string;
+  reveal?: boolean;
+};
+
+export type OpenFolderArgs = {
+  folder: string;
+};
+
+export type ManageProcessesArgs = {
+  action?: "list" | "kill";
+  target?: string;
+  limit?: number;
+};
+
+export type VoiceSynthesisRequest = {
+  text: string;
+  voice?: string;
+  rate?: string;
+  pitch?: string;
+};
+
+// --- Android (paired phone) bridge tool arguments ---
+
+export type AndroidStatusArgs = Record<string, never>;
+export type AndroidHomeArgs = Record<string, never>;
+export type AndroidBackArgs = Record<string, never>;
+export type AndroidScreenshotArgs = Record<string, never>;
+export type AndroidOpenAppArgs = { app: string };
+export type AndroidOpenUrlArgs = { url: string };
+export type AndroidTapArgs = { x: number; y: number };
+export type AndroidSwipeArgs = { x1: number; y1: number; x2: number; y2: number; durationMs?: number };
+export type AndroidTypeArgs = { text: string };

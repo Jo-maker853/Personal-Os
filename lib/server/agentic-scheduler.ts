@@ -4,6 +4,8 @@ import { getDatabase } from "@/lib/server/database";
 import { listDueTaughtTasks, recordTaughtTaskRun } from "@/lib/agentic-store";
 import { executeRunTaughtTask } from "@/lib/server/jarvis-tools";
 import { tickActiveAutonomousMissions } from "@/lib/server/mission-orchestrator";
+import { tickDeepWorkQueue } from "@/lib/server/deep-work-engine";
+import { isDesktopLeased } from "@/lib/security/desktop-lease";
 
 declare global {
   var autonomousSchedulerTimer: NodeJS.Timeout | undefined;
@@ -11,6 +13,7 @@ declare global {
 }
 
 export function startAutonomousScheduler() {
+  if (process.env.AGENTIC_OS_DISABLE_AUTONOMOUS_SCHEDULER === "1") return;
   if (globalThis.autonomousSchedulerTimer) {
     return;
   }
@@ -22,9 +25,10 @@ export function startAutonomousScheduler() {
 
     try {
       const database = getDatabase();
+      tickDeepWorkQueue();
       const dueTasks = listDueTaughtTasks(database);
 
-      for (const task of dueTasks) {
+      for (const task of isDesktopLeased() ? [] : dueTasks) {
         console.log(`[Autonomous Scheduler] Waking to execute due routine: "${task.name}" (${task.id})`);
 
         try {
@@ -59,7 +63,7 @@ export function startAutonomousScheduler() {
 
       // Progress active Computer Use autonomous missions
       try {
-        tickActiveAutonomousMissions(database);
+        if (!isDesktopLeased()) tickActiveAutonomousMissions(database);
       } catch (missionErr) {
         console.error("[Autonomous Scheduler] Error ticking missions:", missionErr);
       }

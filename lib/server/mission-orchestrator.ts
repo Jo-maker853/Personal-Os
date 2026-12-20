@@ -1,3 +1,4 @@
+import { missionSourceUrl, READ_ONLY_MISSION_ACTIONS, verifyMissionAction } from "@/lib/mission-verification";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
@@ -6,8 +7,6 @@ import type {
   AutonomousMission,
   MissionSubTask,
   ExecutiveDebrief,
-  ComputerActionStep,
-  ScreenState,
   AgentInputMode,
 } from "@/lib/computer-use-types";
 import {
@@ -17,132 +16,47 @@ import {
   recordComputerUseLog,
   getActiveAutonomousMission,
   listAutonomousMissions,
+  listComputerUseLogs,
 } from "@/lib/server/computer-skills-store";
 import { executeAction, fetchAndPerceiveScreen } from "@/lib/server/computer-use-engine";
-import { runConfiguredAi } from "@/lib/server/ai";
-import { readSettings } from "@/lib/server/settings";
-import { executeCreateTask, executeCreateReminder } from "@/lib/server/jarvis-tools";
 
-type PlannedActionShape = {
-  id?: string;
-  action?: string;
-  description?: string;
-  value?: string;
-  target?: ComputerActionStep["target"];
-};
-
-export async function planMission(goal: string, userAway = true): Promise<MissionSubTask[]> {
-  try {
-    const settings = await readSettings();
-    const prompt = `You are the Mission Director of an advanced Agentic OS.
-A user initiated an autonomous mission:
-Goal: "${goal}"
-User is away from computer: ${userAway}
-
-Decompose this autonomous mission into 2 to 4 structured subtasks. Each subtask must have 1 to 3 concrete computer actions:
-Supported action types: "navigate", "mouse_click", "type_text", "extract_data", "run_cli", "wait_for".
-
-Respond ONLY in valid JSON matching this schema:
-[
-  {
-    "id": "subtask_1",
-    "title": "Clear title of subtask",
-    "actions": [
-      {
-        "id": "act_1",
-        "action": "navigate",
-        "description": "Navigate to research site",
-        "value": "https://news.ycombinator.com"
-      },
-      {
-        "id": "act_2",
-        "action": "extract_data",
-        "description": "Extract trending headlines"
-      }
-    ]
-  }
-]`;
-
-    const aiRes = await runConfiguredAi(settings, {
-      prompt,
-      maxOutputTokens: 2000,
-    });
-
-    const cleaned = aiRes.text.trim().replace(/^```(?:json)?\s*([\s\S]*?)```$/i, "$1").trim();
-    const parsed = JSON.parse(cleaned);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((st, i) => ({
-        id: st.id || `subtask_${i + 1}`,
-        title: st.title || `Subtask ${i + 1}`,
-        status: "pending",
-        completedActions: 0,
-        actions: ((st.actions || []) as PlannedActionShape[]).map((a, j) => ({
-          id: a.id || `act_${i + 1}_${j + 1}`,
-          action: (a.action as ComputerActionStep["action"]) || "navigate",
-          description: a.description || `Action ${j + 1}`,
-          value: a.value || undefined,
-          target: a.target || undefined,
-        })),
-      }));
-    }
-  } catch {}
-
-  // Robust Rule-based fallback planning
-  const defaultSubtasks: MissionSubTask[] = [
-    {
-      id: "subtask_1",
-      title: "Perceive & Gather Web Intelligence",
-      status: "pending",
-      completedActions: 0,
-      actions: [
-        {
-          id: "act_1_1",
-          action: "navigate",
-          description: "Navigate to primary information source",
-          value: "https://news.ycombinator.com",
-        },
-        {
-          id: "act_1_2",
-          action: "extract_data",
-          description: "Extract relevant industry updates",
-        },
-      ],
-    },
-    {
-      id: "subtask_2",
-      title: "Audit System Diagnostics & Active Tasks",
-      status: "pending",
-      completedActions: 0,
-      actions: [
-        {
-          id: "act_2_1",
-          action: "run_cli",
-          description: "Verify system runtime health",
-          value: "node -v",
-        },
-      ],
-    },
-  ];
-
-  return defaultSubtasks;
+export async function planMission(goal: string, expectedOutcome: string): Promise<MissionSubTask[]> {
+  const url = missionSourceUrl(goal);
+  if (!url) throw new Error("A public HTTPS source URL is required for a research mission.");
+  const expected = expectedOutcome.trim();
+  if (expected.length < 3 || expected.length > 160) throw new Error("Describe 3–160 characters of literal text the source must contain before the mission can complete.");
+  return [{ id: "source-review", title: "Verify the requested source", status: "pending", completedActions: 0, actions: [
+    { id: "fetch-source", action: "navigate", description: "Fetch the requested public source", value: url },
+    { id: "extract-source", action: "extract_data", description: "Observe the requested text in the source", expectedResult: expected },
+  ] }];
 }
 
 export async function startAutonomousMission(
   database: DatabaseSync,
   params: {
     goal: string;
+    expectedOutcome: string;
     mode?: "away" | "interactive";
     userAway?: boolean;
     inputMode?: AgentInputMode;
   },
 ): Promise<AutonomousMission> {
   const { goal, mode = "away", userAway = true } = params;
-  const plannedSubtasks = await planMission(goal, userAway);
+  if (typeof goal !== "string" || goal.trim().length < 1 || goal.length > 2000) throw new Error("A mission goal of 1–2000 characters is required.");
+  if (typeof params.expectedOutcome !== "string") throw new Error("Specify the text the source must contain before starting.");
+  if (params.inputMode && params.inputMode !== "agent_owned") throw new Error("Missions currently support verified public-page research only. Use a consent session for manual device actions.");
+  const plannedSubtasks = await planMission(goal, params.expectedOutcome);
+  if (!plannedSubtasks.length || plannedSubtasks.some(task => !task.actions.length)) throw new Error("The planner returned an empty task. Provide a concrete URL and objective.");
+
+  // Multi-mission queue: a mission arriving while another runs is queued and
+  // auto-promoted the moment the active mission completes or is cancelled.
+  const active = getActiveAutonomousMission(database);
+  const mustQueue = Boolean(active && (active.status === "running" || active.status === "planning"));
 
   const mission = createAutonomousMission(database, {
     id: `mission_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
     goal,
-    status: "running",
+    status: mustQueue ? "queued" : "running",
     mode,
     userAway,
     plannedSubtasks,
@@ -150,17 +64,33 @@ export async function startAutonomousMission(
     totalSubtasks: plannedSubtasks.length,
   });
 
-  // Motor arbitration for this mission: while the user is away the agent may
-  // borrow the real mouse/keyboard when the idle gate says the devices are
-  // free; otherwise it stays on its own virtual motors.
-  missionInputModes.set(mission.id, params.inputMode || (userAway ? "auto_idle" : "agent_owned"));
+  // Research never borrows the user's mouse or keyboard.
+  missionInputModes.set(mission.id, "agent_owned");
 
-  // Launch background execution tick asynchronously
-  setTimeout(() => {
-    void executeNextMissionStep(database, mission.id);
-  }, 100);
+  if (!mustQueue) {
+    // Launch background execution tick asynchronously
+    setTimeout(() => {
+      void executeNextMissionStep(database, mission.id);
+    }, 100);
+  }
 
   return mission;
+}
+
+// Moves the oldest queued mission into running and starts its execution tick.
+// Called whenever a mission reaches a terminal state (completed or cancelled).
+export function promoteNextQueuedMission(database: DatabaseSync): AutonomousMission | null {
+  const queued = listAutonomousMissions(database, 50)
+    .filter((mission) => mission.status === "queued")
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
+  if (!queued) return null;
+  const promoted = updateAutonomousMission(database, queued.id, { status: "running", error: "" }, queued.revision);
+  if (!promoted) return null;
+  missionInputModes.set(promoted.id, "agent_owned");
+  setTimeout(() => {
+    void executeNextMissionStep(database, promoted.id);
+  }, 100);
+  return promoted;
 }
 
 // Cursor continuity for running missions lives with the process that drives
@@ -170,20 +100,31 @@ const missionCursors = new Map<string, { x: number; y: number }>();
 // Input-mode continuity: which motor system each mission is allowed to use.
 const missionInputModes = new Map<string, AgentInputMode>();
 
+type MissionDependencies = {
+  executeAction?: typeof executeAction;
+  fetchAndPerceiveScreen?: typeof fetchAndPerceiveScreen;
+  schedule?: (task: () => void, delayMs: number) => void;
+};
+
+function scheduleNext(database: DatabaseSync, missionId: string, delayMs: number, dependencies: MissionDependencies): void {
+  (dependencies.schedule || ((task, delay) => { setTimeout(task, delay); }))(
+    () => { void executeNextMissionStep(database, missionId, dependencies); }, delayMs);
+}
+
 export function getMissionInputMode(missionId: string): AgentInputMode {
   return missionInputModes.get(missionId) || "agent_owned";
 }
 
-export async function executeNextMissionStep(
+async function executeMissionStep(
   database: DatabaseSync,
   missionId: string,
+  dependencies: MissionDependencies,
 ): Promise<AutonomousMission | null> {
   const mission = getAutonomousMission(database, missionId);
   if (!mission || mission.status !== "running") return null;
 
   const currentIdx = mission.currentSubtaskIndex;
   if (currentIdx >= mission.plannedSubtasks.length) {
-    // Mission completed! Synthesize Executive Debrief
     return completeMission(database, mission);
   }
 
@@ -194,37 +135,56 @@ export async function executeNextMissionStep(
     // Current subtask done, advance to next
     currentSubtask.status = "completed";
     const nextSubtaskIndex = currentIdx + 1;
-    updateAutonomousMission(database, missionId, {
+    const advanced = updateAutonomousMission(database, missionId, {
       plannedSubtasks: mission.plannedSubtasks,
       currentSubtaskIndex: nextSubtaskIndex,
-    });
+    }, mission.revision);
+    if (!advanced) return getAutonomousMission(database, missionId);
 
     if (nextSubtaskIndex >= mission.plannedSubtasks.length) {
-      return completeMission(database, mission);
+      return completeMission(database, advanced);
     }
     // Schedule next
-    setTimeout(() => {
-      void executeNextMissionStep(database, missionId);
-    }, 500);
+    scheduleNext(database, missionId, 500, dependencies);
     return getAutonomousMission(database, missionId);
   }
 
   const action = currentSubtask.actions[nextActionIdx];
   currentSubtask.status = "running";
+  const sourceUrl = mission.plannedSubtasks[0]?.actions.find((step) => step.action === "navigate")?.value;
+  const startedAt = Date.now();
 
-  // Execute the computer action with the agent's own motor continuity
-  const execResult = await executeAction(action, mission.currentScreen, {
-    cursorFrom: missionCursors.get(mission.id) || { x: 500, y: 260 },
-    inputMode: missionInputModes.get(mission.id) || (mission.userAway ? "auto_idle" : "agent_owned"),
-  });
+  // Re-fetch before extraction; a cached prior screen cannot prove a resumed checkpoint.
+  const sourceScreen = action.action === "extract_data" && sourceUrl
+    ? await (dependencies.fetchAndPerceiveScreen || fetchAndPerceiveScreen)(sourceUrl)
+    : mission.currentScreen;
+  const execResult = READ_ONLY_MISSION_ACTIONS.has(action.action)
+    ? await (dependencies.executeAction || executeAction)(action, sourceScreen, { cursorFrom: missionCursors.get(mission.id) || { x: 500, y: 260 }, inputMode: "agent_owned" })
+    : { success: false, action, durationMs: 0, error: "This step needs a real browser or desktop executor with individual confirmation. Public-page research supports navigate, extract_data, and wait_for only." };
+  // Every control transition changes the revision, so pause then resume also
+  // invalidates an in-flight fetch from the earlier attempt.
+  const latest = getAutonomousMission(database, missionId);
+  if (latest?.status !== "running" || latest.revision !== mission.revision) {
+    if (latest?.status === "running") scheduleNext(database, missionId, 0, dependencies);
+    return latest;
+  }
+  const verification = verifyMissionAction(action, execResult, { sourceUrl, observedAfterMs: startedAt });
   if (execResult.cursorPosition) {
     missionCursors.set(mission.id, execResult.cursorPosition);
   }
 
-  currentSubtask.completedActions += 1;
-  const nextScreen = execResult.screenState || mission.currentScreen;
+  if (verification.verified) currentSubtask.completedActions += 1;
+  const nextScreen = execResult.screenState || sourceScreen;
 
-  // Record telemetry log
+  const updated = updateAutonomousMission(database, missionId, {
+    plannedSubtasks: mission.plannedSubtasks,
+    currentScreen: nextScreen,
+    activeAction: action,
+    status: verification.verified ? "running" : "paused",
+    error: verification.verified ? "" : verification.reason,
+  }, mission.revision);
+  if (!updated) return getAutonomousMission(database, missionId);
+
   recordComputerUseLog(database, {
     id: `log_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
     missionId: mission.id,
@@ -232,80 +192,71 @@ export async function executeNextMissionStep(
     actionType: action.action,
     actionPayload: action,
     thought: `Autonomous execution of ${action.description}`,
-    result: execResult,
+    result: { ...execResult, verification },
     cursorPosition: execResult.cursorPosition,
     screenUrl: nextScreen?.url,
     screenTitle: nextScreen?.title,
     executedAt: new Date().toISOString(),
   });
 
-  // Update mission state
-  updateAutonomousMission(database, missionId, {
-    plannedSubtasks: mission.plannedSubtasks,
-    currentScreen: nextScreen,
-    activeAction: action,
-  });
+  if (!verification.verified) return updated;
 
-  // Schedule next step with natural human-like cadence (1.2s delay)
-  setTimeout(() => {
-    void executeNextMissionStep(database, missionId);
-  }, 1200);
+  // Schedule only after the verified checkpoint has been saved.
+  scheduleNext(database, missionId, 1200, dependencies);
 
-  return getAutonomousMission(database, missionId);
+  return updated;
 }
 
-async function completeMission(
-  database: DatabaseSync,
-  mission: AutonomousMission,
-): Promise<AutonomousMission> {
-  missionCursors.delete(mission.id);
-  missionInputModes.delete(mission.id);
-  const completedCount = mission.plannedSubtasks.filter((s) => s.status === "completed").length;
-  const durationMs = Date.now() - new Date(mission.createdAt).getTime();
+function completeMission(database: DatabaseSync, mission: AutonomousMission): AutonomousMission {
+  const sourceUrl = mission.plannedSubtasks[0]?.actions.find((step) => step.action === "navigate")?.value;
+  const outcomeAction = mission.plannedSubtasks.flatMap((task) => task.actions)
+    .find((step) => step.action === "extract_data" && step.expectedResult?.trim());
+  const logs = listComputerUseLogs(database, mission.id, 50);
+  const evidenceLog = logs.find((log) => log.actionPayload.id === outcomeAction?.id);
+  const evidence = outcomeAction && evidenceLog
+    ? verifyMissionAction(outcomeAction, evidenceLog.result, {
+        sourceUrl,
+        observedAfterMs: Date.parse(mission.createdAt),
+      })
+    : { verified: false, reason: "No predeclared outcome and matching source evidence were recorded." };
+  const allStepsVerified = mission.plannedSubtasks.every((task) =>
+    task.completedActions === task.actions.length && task.status === "completed");
+  if (!allStepsVerified || !evidence.verified) {
+    return updateAutonomousMission(database, mission.id, {
+      status: "paused",
+      error: evidence.verified ? "Some steps lack verified checkpoints." : evidence.reason,
+    }, mission.revision) || getAutonomousMission(database, mission.id) || mission;
+  }
 
-  // Create real Control Center artifact for the user
-  let artifactId: string | undefined;
-  try {
-    const taskRes = await executeCreateTask({
-      title: `Review debrief: ${mission.goal.slice(0, 40)}`,
-      notes: `Autonomous mission completed in background while user was away. Duration: ${Math.round(durationMs / 1000)}s.`,
-      priority: "medium",
-    });
-    if (taskRes.ok && taskRes.data) {
-      artifactId = String(taskRes.data.id);
-    }
-  } catch {}
-
+  const durationMs = Math.max(0, Date.now() - Date.parse(mission.createdAt));
   const debrief: ExecutiveDebrief = {
-    summary: `Autonomous mission successfully executed while you were away. Accomplished ${completedCount}/${mission.totalSubtasks} planned operational subtasks.`,
-    tasksCompleted: completedCount,
+    summary: `Verified “${outcomeAction!.expectedResult}” in the requested public source.`,
+    tasksCompleted: mission.plannedSubtasks.length,
     totalTasks: mission.totalSubtasks,
-    actionsExecuted: mission.plannedSubtasks.reduce((sum, s) => sum + s.completedActions, 0),
+    actionsExecuted: mission.plannedSubtasks.reduce((sum, task) => sum + task.completedActions, 0),
     durationMs,
     highlights: [
-      `Navigated and synthesized web intelligence for: "${mission.goal}"`,
-      `Executed diagnostics and verified system stability`,
-      `Archived visual screen checkpoints and logs in Control Center database`,
+      `Source: ${sourceUrl}`,
+      `Observed page: ${evidenceLog!.result.screenState?.title || "Untitled page"}`,
     ],
-    artifactsCreated: [
-      {
-        type: "task",
-        title: `Debrief Review: ${mission.goal.slice(0, 30)}...`,
-        id: artifactId,
-      },
-    ],
-    errorsMitigated: ["Auto-recovery active; zero unhandled exceptions."],
-    returnMessage: "Welcome back! Your requested computer tasks have finished running.",
+    artifactsCreated: [],
+    errorsMitigated: [],
+    returnMessage: "The requested source text was observed. Review the checkpoint evidence.",
   };
-
   const updated = updateAutonomousMission(database, mission.id, {
     status: "completed",
     debrief,
     completedAt: new Date().toISOString(),
     durationMs,
-  });
-
-  return updated || mission;
+    error: "",
+  }, mission.revision);
+  if (updated) {
+    missionCursors.delete(mission.id);
+    missionInputModes.delete(mission.id);
+    // Auto-start the next queued mission, if any.
+    promoteNextQueuedMission(database);
+  }
+  return updated || getAutonomousMission(database, mission.id) || mission;
 }
 
 export function tickActiveAutonomousMissions(database: DatabaseSync): void {
@@ -313,4 +264,22 @@ export function tickActiveAutonomousMissions(database: DatabaseSync): void {
   if (active && active.status === "running") {
     void executeNextMissionStep(database, active.id);
   }
+}
+
+// Prevent scheduler ticks and local timers from executing the same checkpoint twice.
+const executingMissions = new Set<string>();
+export async function executeNextMissionStep(database: DatabaseSync, missionId: string, dependencies: MissionDependencies = {}): Promise<AutonomousMission | null> {
+  if (executingMissions.has(missionId)) return getAutonomousMission(database, missionId);
+  executingMissions.add(missionId);
+  const startedRevision = getAutonomousMission(database, missionId)?.revision;
+  try { return await executeMissionStep(database, missionId, dependencies); }
+  catch (error) {
+    const current = getAutonomousMission(database, missionId);
+    if (current?.status !== "running") return current;
+    if (current.revision !== startedRevision) {
+      scheduleNext(database, missionId, 0, dependencies);
+      return current;
+    }
+    return updateAutonomousMission(database, missionId, { status: "paused", error: error instanceof Error ? error.message : "Execution failed; checkpoint retained." }, startedRevision);
+  } finally { executingMissions.delete(missionId); }
 }

@@ -18,11 +18,20 @@ import { initializeCollectorCache } from "@/lib/collector-cache";
 import { initializeNewsletterStore } from "@/lib/newsletter-store";
 import { initializeAgenticStore } from "@/lib/agentic-store";
 import { initializeComputerSkillsStore } from "@/lib/server/computer-skills-store";
+import { initializeDeepWorkStore } from "@/lib/server/deep-work-store";
+import {
+  ensureJarvisTaskBootRecovery,
+  initializeJarvisTaskStore,
+} from "@/lib/server/jarvis-task-store";
 import { initializeStoryBriefStore } from "@/lib/server/story-brief";
 import { initializeKernelStore } from "@/lib/server/kernel/kernel-store";
+import { initializeExpensesStore } from "@/lib/server/expense-database";
+import { initializeReverseEngineeringStore } from "@/lib/server/reverse-engineering-store";
 
 export { setContentArchived } from "@/lib/archive-store";
 export type { ContentCategory } from "@/lib/archive-store";
+
+export * from "@/lib/server/expense-database";
 
 declare global {
   var controlCenterDatabase: DatabaseSync | undefined;
@@ -58,15 +67,23 @@ export function getDatabase() {
       database.exec(`VACUUM INTO '${backupPath.replaceAll("'", "''")}'`);
       chmodSync(backupPath, 0o600);
     }
-    const initialized = initializeKernelStore(
-      initializeStoryBriefStore(
-        initializeComputerSkillsStore(
-          initializeAgenticStore(
-            initializeNewsletterStore(
-              initializeCollectorCache(
-                initializeIndustryStore(
-                  initializeBriefStore(
-                    initializeWorkspaceStore(initializeContentStore(database)),
+    const initialized = initializeJarvisTaskStore(
+      initializeExpensesStore(
+        initializeKernelStore(
+          initializeStoryBriefStore(
+            initializeComputerSkillsStore(
+              initializeDeepWorkStore(
+                initializeAgenticStore(
+                  initializeNewsletterStore(
+                    initializeCollectorCache(
+                      initializeIndustryStore(
+                        initializeBriefStore(
+                          initializeWorkspaceStore(
+                            initializeReverseEngineeringStore(initializeContentStore(database)),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -76,6 +93,12 @@ export function getDatabase() {
       ),
     );
     if (schema.user_version < 6) initialized.exec("PRAGMA user_version = 6;");
+    // Fail Jarvis tasks orphaned by the previous process so history stays truthful.
+    try {
+      ensureJarvisTaskBootRecovery(initialized);
+    } catch {
+      // Recovery is best-effort; the live queue must still start.
+    }
     chmodSync(databasePath, 0o600);
     globalThis.controlCenterDatabase = initialized;
     import("@/lib/server/agentic-scheduler")
