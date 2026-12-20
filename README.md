@@ -24,8 +24,8 @@
 **Prerequisites:** Node.js `>= 22.0.0` and npm.
 
 ```bash
-git clone https://github.com/thebaigsahab-rgb/Agentic-Oss.git
-cd Agentic-Oss
+git clone https://github.com/Jo-maker853/Personal-Os.git
+cd Personal-Os
 npm run launch
 ```
 
